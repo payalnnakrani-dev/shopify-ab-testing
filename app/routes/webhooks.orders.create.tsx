@@ -1,17 +1,7 @@
-import { appendFileSync } from "node:fs";
 import type { ActionFunctionArgs } from "@remix-run/node";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { attributeOrder, type AttributionDb } from "../lib/attribution-core";
-
-// TEMPORARY diagnostic — remove after verifying attribution works.
-function clDebug(entry: unknown) {
-  try {
-    appendFileSync("_cl_webhook.log", JSON.stringify(entry) + "\n");
-  } catch {
-    // ignore
-  }
-}
 
 /**
  * orders/create — attribute the order to the experiment(s) the buyer was
@@ -31,21 +21,7 @@ function clDebug(entry: unknown) {
  *     at-least-once delivery cannot double-count revenue or conversions.
  */
 export const action = async ({ request }: ActionFunctionArgs) => {
-  let authed;
-  try {
-    authed = await authenticate.webhook(request);
-  } catch (e) {
-    clDebug({
-      at: new Date().toISOString(),
-      phase: "auth_failed",
-      method: request.method,
-      topic: request.headers.get("x-shopify-topic"),
-      hmacPresent: !!request.headers.get("x-shopify-hmac-sha256"),
-      error: String(e),
-    });
-    throw e;
-  }
-  const { payload, shop } = authed;
+  const { payload, shop } = await authenticate.webhook(request);
   const order = payload as any;
 
   // Adapt Prisma to the DB-free attribution core.
@@ -114,13 +90,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     },
   };
 
-  const result = await attributeOrder(db, shop, order);
-  clDebug({
-    at: new Date().toISOString(),
-    shop,
-    orderId: order?.id,
-    noteAttributes: order?.note_attributes ?? null,
-    result,
-  });
+  await attributeOrder(db, shop, order);
   return new Response();
 };

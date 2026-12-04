@@ -1,6 +1,6 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
-client_id = "2f8518cbe6ffa353494fb74a3a15d275"
+client_id = "d40e82a3d2b20924e29e8a79c67ab363"
 name = "ConvertLab"
 application_url = "https://yelp-mutate-eatable.ngrok-free.dev"
 embedded = true
@@ -20,6 +20,10 @@ api_version = "2026-10"
   uri = "/webhooks/app/uninstalled"
   topics = [ "app/uninstalled" ]
 
+  # orders/create and orders/paid contain protected customer data. Requires
+  # "Level 1: Customer data" access granted in Partners → App setup →
+  # Protected customer data access. Level 2 PII fields (email, name, phone,
+  # address) are NOT requested — we only read order id + monetary totals.
   [[webhooks.subscriptions]]
   uri = "/webhooks/orders/create"
   topics = [ "orders/create" ]
@@ -30,7 +34,7 @@ api_version = "2026-10"
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "read_products,write_products,read_orders,read_customers,read_price_rules,write_price_rules,read_discounts,write_discounts,read_themes,read_content,read_pixels,write_pixels,read_customer_events,read_shipping"
+scopes = "read_products,write_products,read_orders,read_customers,read_price_rules,write_price_rules,read_discounts,write_discounts,read_themes,read_content,read_shipping"
 optional_scopes = [ ]
 use_legacy_install_flow = false
 
