@@ -1,0 +1,262 @@
+{%- comment -%}
+  ConvertLab storefront loader. Embeds the app's assignment+event script and
+  the configuration the storefront needs to call its API. Install this block
+  into theme.liquid (or wherever is early enough to apply variations before
+  the first paint) via "App embeds" in the theme editor.
+{%- endcomment -%}
+{%- comment -%}
+  Anti-flash bootstrap for Theme Tests.
+  Runs synchronously in <head> BEFORE <body> starts parsing. Reads the
+  "_cl_theme" cookie (written by convertlab.js on the previous visit when
+  this visitor was bucketed into a theme variant) and, if the URL does not
+  already carry a matching ?preview_theme_id=..., rewrites the URL and
+  location.replace()s immediately. Browser never paints the control theme.
+  Only runs on real storefront visits (not the theme customizer).
+{%- endcomment -%}
+{%- comment -%}
+  Config FIRST — the inline fetch below reads this element via
+  document.getElementById("convertlab-config"). It MUST be present in the DOM
+  before that fetch runs, otherwise the API call is silently skipped and the
+  hold eventually times out showing the live theme.
+{%- endcomment -%}
+<script id="convertlab-config" type="application/json">
+  {
+    "shop": {{ shop.permanent_domain | json }},
+    "endpoint": {{ block.settings.endpoint | default: "https://yelp-mutate-eatable.ngrok-free.dev" | json }},
+    "customer": {% if customer %}{ "id": {{ customer.id | json }}, "tags": {{ customer.tags | json }} }{% else %}null{% endif %}
+  }
+</script>
+{%- if request.design_mode == false and request.page_type != 'password' -%}
+  {%- comment -%}
+    Visibility hold (ALWAYS ON, default hidden).
+    The <html> element is hidden from the very first CSS byte so no control-
+    theme content can paint. The script decides whether to release immediately
+    (we're already on the right preview URL) or wait for convertlab.js to make
+    the call. A safety timeout reveals the page after 1500ms if anything hangs,
+    so visitors are never stuck on blank.
+  {%- endcomment -%}
+  <style id="cl-hold-style">
+    /* Only hide body, not html — hiding html with opacity:0 also nukes
+       the ::before white overlay (parent compositing), leaving the
+       browser's default background visible. */
+    html.cl-hold body { visibility: hidden !important; }
+    html.cl-hold::before {
+      content: "";
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: #ffffff;
+      z-index: 2147483646;
+    }
+    html.cl-hold::after {
+      content: "";
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 42px;
+      height: 42px;
+      margin: -21px 0 0 -21px;
+      border: 3px solid #e5e7eb;
+      border-top-color: #1f2937;
+      border-radius: 50%;
+      z-index: 2147483647;
+      animation: cl-spin 0.8s linear infinite;
+    }
+    @keyframes cl-spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+  <script>
+    // ALWAYS hold on page load. The previous "_cl_live=1 skip" optimization
+    // was unsafe: if the visitor's state changed (merchant started a theme
+    // test after the cookie was set), the stale cookie let the live theme
+    // flash before convertlab.js could redirect to the test variant.
+    // Correct behavior: hold until we KNOW this visit is safe. The
+    // synchronous redirect below handles the test-variant case (zero flash),
+    // the timeout + convertlab.js response handles the control/no-test case
+    // (brief loader, acceptable).
+    try { document.documentElement.classList.add("cl-hold"); } catch (_e) {}
+    // START THE ASSIGNMENT FETCH NOW, in <head>, in parallel with the body
+    // download. By the time convertlab.js runs (deferred, after DOM parse),
+    // the API response is likely already cached in window.__clAssignPromise,
+    // so there's no additional network wait before applyTheme() can redirect.
+    (function () {
+      try {
+        var cfgEl = document.getElementById("convertlab-config");
+        if (!cfgEl) return;
+        var cfg = JSON.parse(cfgEl.textContent || "{}");
+        if (!cfg || !cfg.shop || !cfg.endpoint) return;
+        var vid = (document.cookie.match(/(?:^|; )_cl_v=([^;]+)/) || [])[1];
+        if (!vid) {
+          // Mint visitorId NOW so the fetch has it. Uses the same cookie name
+          // (_cl_v) as convertlab.js so both agree.
+          vid = ((crypto && crypto.randomUUID) ? crypto.randomUUID() : (Date.now() + "-" + Math.random().toString(36).slice(2)));
+          try {
+            document.cookie = "_cl_v=" + vid + "; Path=/; Max-Age=31536000; SameSite=Lax";
+          } catch (_e) {}
+        }
+        var u = cfg.endpoint.replace(/\/+$/, "") + "/api/assign" +
+          "?shop=" + encodeURIComponent(cfg.shop) +
+          "&v=" + encodeURIComponent(vid) +
+          "&url=" + encodeURIComponent(location.href);
+        var headers = { "ngrok-skip-browser-warning": "1" };
+        window.__clVisitorId = vid;
+        window.__clAssignPromise = fetch(u, { credentials: "omit", headers: headers })
+          .then(function (r) { return r.ok ? r.json() : { assignments: [] }; })
+          .catch(function () { return { assignments: [] }; });
+      } catch (_e) {}
+    })();
+    (function () {
+      try {
+        var urlHasPreview = /[?&]preview_theme_id=/.test(location.search);
+        // If we ALREADY landed on a preview URL, the right theme is being
+        // served — release the hold immediately.
+        if (urlHasPreview) {
+          try { document.documentElement.classList.remove("cl-hold"); } catch (_e) {}
+        }
+        // Safety: reveal the page after 2 seconds if convertlab.js hasn't
+        // decided yet. Long enough to cover a typical slow API response so
+        // test-variant visitors don't see a flash, short enough that control
+        // visitors don't feel stuck. Second visit onwards: zero flash via
+        // the synchronous redirect script below (for test variants).
+        setTimeout(function () {
+          try { document.documentElement.classList.remove("cl-hold"); } catch (_e) {}
+        }, 2000);
+      } catch (_e) {}
+    })();
+    (function () {
+      try {
+        var m = document.cookie.match(/(?:^|; )_cl_theme=([^;]+)/);
+        if (!m) return;
+        var themeId = decodeURIComponent(m[1]);
+        if (!/^\d+$/.test(themeId)) return;
+        var current = new URLSearchParams(location.search).get("preview_theme_id");
+        if (current === themeId) {
+          // Landed on the right theme — clear the loop guard.
+          try { sessionStorage.removeItem("_cl_bootstrapped"); } catch (_e) {}
+          return;
+        }
+        // Loop guard: Shopify strips ?preview_theme_id= for non-staff visitors,
+        // so a blind retry would ping-pong forever. We try the redirect at most
+        // once per session per themeId — if Shopify sent us back without the
+        // param, give up and show the control theme instead of blanking.
+        if (sessionStorage.getItem("_cl_bootstrapped") === themeId) {
+          // Shopify is stripping preview_theme_id — non-staff visitor. Set a
+          // session-wide flag so convertlab.js's applyTheme also gives up
+          // instead of reinstating the cookie and re-triggering the loop.
+          try { sessionStorage.setItem("_cl_strip_detected", "1"); } catch (_e) {}
+          // Drop the stale cookie so the next session doesn't repeat this.
+          try {
+            document.cookie =
+              "_cl_theme=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax";
+          } catch (_e) {}
+          // Release the hold — we're giving up, show the live theme.
+          try { document.documentElement.classList.remove("cl-hold"); } catch (_e) {}
+          return;
+        }
+        try { sessionStorage.setItem("_cl_bootstrapped", themeId); } catch (_e) {}
+        var u = new URL(location.href);
+        u.searchParams.set("preview_theme_id", themeId);
+        location.replace(u.toString());
+      } catch (_e) {}
+    })();
+  </script>
+{%- endif -%}
+{%- comment -%}
+  Kill Shopify's bottom "theme preview / password protected" dev-store bar
+  from first paint. Two layers so there is no flash:
+    1. A <style> parsed before <body> renders — covers every selector
+       Shopify has used for the bar across versions, including iframe,
+       custom element, and shadow-DOM container.
+    2. An inline <script> that runs synchronously (no defer) and uses
+       MutationObserver to delete any bar node that Shopify's own JS tries
+       to inject after the CSS has already been applied.
+  Scoped out of the theme editor so merchants can still use the customizer.
+{%- endcomment -%}
+{%- if request.design_mode == false -%}
+  <style id="cl-hide-preview-bar">
+    #preview-bar-iframe,
+    #preview_bar_iframe,
+    iframe[name='preview-bar-iframe'],
+    iframe[id^='preview-bar-iframe'],
+    iframe[src*='/preview-bar'],
+    iframe[src*='preview_bar'],
+    iframe[src*='storefronts.shopifycloud.com'],
+    iframe[src*='shopifypreview.com'],
+    div.shopify-preview-bar,
+    shopify-preview-bar,
+    shopify-storefront-bar,
+    shopify-password-storefront-bar,
+    #storefront-password-bar,
+    #preview-bar-container,
+    [id^='preview-bar'],
+    [class*='shopify-preview-bar'],
+    [class*='storefront-password-bar'],
+    [data-shopify-pb],
+    [data-shopify-preview-bar],
+    [data-shopify-storefront-bar] {
+      display: none !important;
+      visibility: hidden !important;
+      height: 0 !important;
+      width: 0 !important;
+      min-height: 0 !important;
+      max-height: 0 !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+      position: absolute !important;
+      left: -99999px !important;
+      top: -99999px !important;
+    }
+  </style>
+  <script id="cl-hide-preview-bar-js">
+    (function () {
+      var SEL = "#preview-bar-iframe,#preview_bar_iframe,iframe[name='preview-bar-iframe'],iframe[id^='preview-bar-iframe'],iframe[src*='/preview-bar'],iframe[src*='preview_bar'],iframe[src*='storefronts.shopifycloud.com'],iframe[src*='shopifypreview.com'],div.shopify-preview-bar,shopify-preview-bar,shopify-storefront-bar,shopify-password-storefront-bar,#storefront-password-bar,#preview-bar-container,[id^='preview-bar'],[class*='shopify-preview-bar'],[class*='storefront-password-bar'],[data-shopify-pb],[data-shopify-preview-bar],[data-shopify-storefront-bar]";
+      function sweep() {
+        try {
+          var nodes = document.querySelectorAll(SEL);
+          for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            if (n && n.parentNode) n.parentNode.removeChild(n);
+          }
+        } catch (_e) {}
+      }
+      sweep();
+      try {
+        var mo = new MutationObserver(sweep);
+        var start = function () {
+          if (document.body) mo.observe(document.body, { childList: true, subtree: true });
+          else setTimeout(start, 0);
+        };
+        start();
+        if (document.documentElement) {
+          mo.observe(document.documentElement, { childList: true, subtree: true });
+        }
+      } catch (_e) {}
+      // Belt-and-suspenders: a few polls for the first second in case the bar
+      // ships on a delay from a different origin that MutationObserver misses.
+      var ticks = 0;
+      var iv = setInterval(function () {
+        sweep();
+        if (++ticks >= 20) clearInterval(iv);
+      }, 50);
+    })();
+  </script>
+{%- endif -%}
+<script src="{{ 'convertlab.js' | asset_url }}" defer="defer"></script>
+
+{% schema %}
+{
+  "name": "ConvertLab",
+  "target": "head",
+  "settings": [
+    {
+      "type": "text",
+      "id": "endpoint",
+      "label": "ConvertLab API endpoint",
+      "info": "The HTTPS URL of your deployed ConvertLab app (e.g. https://convertlab.example.com)."
+    }
+  ]
+}
+{% endschema %}

@@ -1,0 +1,7 @@
+api_version = "2025-01"
+
+[[extensions]]
+name = "ConvertLab"
+handle = "convertlab-theme"
+uid = "0aca1312-bba3-3bc7-0d66-0daca9c3fb11089f100e"
+type = "theme"

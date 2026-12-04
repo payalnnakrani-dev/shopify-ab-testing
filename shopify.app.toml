@@ -1,0 +1,45 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "2f8518cbe6ffa353494fb74a3a15d275"
+name = "ConvertLab"
+application_url = "https://yelp-mutate-eatable.ngrok-free.dev"
+embedded = true
+
+[build]
+automatically_update_urls_on_dev = true
+dev_store_url = "payal-demo-store.myshopify.com"
+
+[webhooks]
+api_version = "2026-10"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/scopes_update"
+  topics = [ "app/scopes_update" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = [ "app/uninstalled" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/orders/create"
+  topics = [ "orders/create" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/orders/paid"
+  topics = [ "orders/paid" ]
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "read_products,write_products,read_orders,read_customers,read_price_rules,write_price_rules,read_discounts,write_discounts,read_themes,read_content,read_pixels,write_pixels,read_customer_events,read_shipping"
+optional_scopes = [ ]
+use_legacy_install_flow = false
+
+[auth]
+redirect_urls = [
+  "https://yelp-mutate-eatable.ngrok-free.dev/auth/callback",
+  "https://yelp-mutate-eatable.ngrok-free.dev/auth/shopify/callback",
+  "https://yelp-mutate-eatable.ngrok-free.dev/api/auth/callback"
+]
+
+[pos]
+embedded = false

@@ -1,0 +1,6 @@
+name = "convertlab-web"
+roles = ["backend", "frontend"]
+webhooks_path = "/webhooks"
+
+[commands]
+dev = "npm exec remix vite:dev --"

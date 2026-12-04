@@ -1,0 +1,16 @@
+node_modules
+/.cache
+/build
+/public/build
+.env
+.env.*.local
+.shopify
+dist/
+*.log
+.DS_Store
+.vscode/
+.idea/
+
+# Dev-only diagnostics (not for repo)
+_cl_check.mjs
+_cl_webhook.log

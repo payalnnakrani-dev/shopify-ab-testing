@@ -1,0 +1,258 @@
+// ConvertLab — Shopify A/B testing & CRO
+// PostgreSQL schema. Multi-tenant: every row scoped by `shop`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ------------------------------------------------------------
+// Shopify OAuth sessions (required by @shopify/shopify-app-session-storage-prisma)
+// ------------------------------------------------------------
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+
+  @@index([shop])
+}
+
+// ------------------------------------------------------------
+// Per-shop settings and billing
+// ------------------------------------------------------------
+model Shop {
+  id                 String   @id @default(cuid())
+  domain             String   @unique
+  plan               String   @default("starter") // starter | growth | enterprise
+  timezone           String   @default("UTC")
+  currency           String   @default("USD")
+  attributionWindow  Int      @default(7) // days after assignment to count a purchase
+  dataRetentionDays  Int      @default(365)
+  consentRequired    Boolean  @default(false)
+  installedAt        DateTime @default(now())
+  uninstalledAt      DateTime?
+  experiments        Experiment[]
+  productCosts       ProductCost[]
+}
+
+// ------------------------------------------------------------
+// Experiments
+// ------------------------------------------------------------
+enum ExperimentStatus {
+  draft
+  scheduled
+  running
+  paused
+  completed
+  archived
+}
+
+enum ExperimentType {
+  pricing
+  product_page
+  landing_page
+  theme
+  discount
+  shipping
+  cart
+  checkout
+}
+
+enum PrimaryKpi {
+  conversion_rate
+  revenue_per_visitor
+  average_order_value
+  add_to_cart_rate
+  profit_per_visitor
+}
+
+model Experiment {
+  id              String           @id @default(cuid())
+  shopDomain      String
+  shop            Shop             @relation(fields: [shopDomain], references: [domain], onDelete: Cascade)
+  name            String
+  description     String?
+  type            ExperimentType
+  status          ExperimentStatus @default(draft)
+  primaryKpi      PrimaryKpi       @default(conversion_rate)
+  secondaryKpis   Json             @default("[]") // string[] serialized
+
+  // Targeting & allocation
+  trafficAllocation Int            @default(100) // % of visitors eligible
+  targeting         Json           @default("{}") // { countries, devices, sources, urlPatterns, newVisitorOnly, segments, customJs, exclusions }
+
+  // Lifecycle
+  startsAt        DateTime?
+  endsAt          DateTime?
+  startedAt       DateTime?
+  stoppedAt       DateTime?
+  winningVariantId String?
+
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  createdBy       String?
+
+  variants        Variant[]
+  assignments     Assignment[]
+  events          Event[]
+  orderAttrs      OrderAttribution[]
+
+  @@index([shopDomain, status])
+  @@index([shopDomain, type])
+}
+
+model Variant {
+  id            String   @id @default(cuid())
+  experimentId  String
+  experiment    Experiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  key           String   // "control", "a", "b", ...
+  name          String
+  isControl     Boolean  @default(false)
+  weight        Int      @default(50) // split weight, sums to 100 across variants
+  // Payload: type-specific config consumed by the storefront engine
+  // e.g. pricing: { productId, newPriceCents } / product_page: { selector, change }
+  payload       Json     @default("{}")
+
+  assignments   Assignment[]
+  events        Event[]
+  orderAttrs    OrderAttribution[]
+
+  @@unique([experimentId, key])
+}
+
+// ------------------------------------------------------------
+// Assignments: one row per (visitor, experiment) — persistent
+// ------------------------------------------------------------
+model Assignment {
+  id            String   @id @default(cuid())
+  shopDomain    String
+  experimentId  String
+  experiment    Experiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  variantId     String
+  variant       Variant  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  visitorId     String   // persistent ID from storefront cookie
+  customerId    String?  // Shopify customer id, when available
+  firstSeenAt   DateTime @default(now())
+  lastSeenAt    DateTime @default(now())
+  device        String?
+  country       String?
+  source        String?
+
+  @@unique([experimentId, visitorId])
+  @@index([shopDomain, visitorId])
+  @@index([experimentId, variantId])
+}
+
+// ------------------------------------------------------------
+// Events: one row per tracked storefront event
+// ------------------------------------------------------------
+enum EventKind {
+  page_view
+  product_view
+  add_to_cart
+  cart_view
+  checkout_start
+  purchase
+  custom
+}
+
+model Event {
+  id            String   @id @default(cuid())
+  shopDomain    String
+  experimentId  String
+  experiment    Experiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  variantId     String
+  variant       Variant  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  visitorId     String
+  sessionId     String?
+  kind          EventKind
+  // Monetary values stored as integer minor units (cents) to avoid float drift
+  revenueCents  Int?
+  discountCents Int?
+  payload       Json     @default("{}")
+  occurredAt    DateTime @default(now())
+  // Set only on purchase events (from the orders/create webhook). Lets us make
+  // purchase recording idempotent against Shopify's at-least-once delivery.
+  // NULL for all storefront events; Postgres treats NULLs as distinct, so the
+  // unique index below never collides for non-purchase events.
+  shopifyOrderId String?
+
+  @@unique([shopDomain, shopifyOrderId, experimentId])
+  @@index([experimentId, variantId, kind])
+  @@index([shopDomain, occurredAt])
+  @@index([visitorId])
+}
+
+// ------------------------------------------------------------
+// Order attribution: links a Shopify order to the experiment/variant
+// the purchaser was assigned to, after webhook arrives.
+// ------------------------------------------------------------
+model OrderAttribution {
+  id             String   @id @default(cuid())
+  shopDomain     String
+  shopifyOrderId String
+  experimentId   String
+  experiment     Experiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  variantId      String
+  variant        Variant  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  visitorId      String?
+  grossRevenueCents  Int
+  discountsCents     Int   @default(0)
+  refundsCents       Int   @default(0)
+  shippingCents      Int   @default(0)
+  taxesCents         Int   @default(0)
+  costOfGoodsCents   Int   @default(0)
+  occurredAt         DateTime
+  processedAt        DateTime @default(now())
+
+  @@unique([shopDomain, shopifyOrderId, experimentId])
+  @@index([experimentId, variantId])
+}
+
+// ------------------------------------------------------------
+// Product cost (for profit analytics)
+// ------------------------------------------------------------
+model ProductCost {
+  id               String @id @default(cuid())
+  shopDomain       String
+  shop             Shop   @relation(fields: [shopDomain], references: [domain], onDelete: Cascade)
+  shopifyProductId String
+  shopifyVariantId String?
+  unitCostCents    Int
+  updatedAt        DateTime @updatedAt
+
+  @@unique([shopDomain, shopifyProductId, shopifyVariantId])
+}
+
+// ------------------------------------------------------------
+// Audit log
+// ------------------------------------------------------------
+model AuditLog {
+  id         String   @id @default(cuid())
+  shopDomain String
+  actor      String?
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  @@index([shopDomain, createdAt])
+}
