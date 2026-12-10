@@ -1,5 +1,5 @@
 import { redirect, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
-import { Form, useActionData, useFetcher, useLoaderData, useNavigation } from "@remix-run/react";
+import { Form, useActionData, useFetcher, useLoaderData, useNavigation, useRevalidator } from "@remix-run/react";
 import {
   ActionList,
   Badge,
@@ -393,10 +393,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // upstream Admin-API 4xx into a thrown Response that Remix surfaces through
   // the error boundary). So each data source is isolated and errors are
   // logged to Railway instead of propagated.
+  const bulkCacheKey = `new-exp:${session.shop}:bulk-v2`;
   let bulk = EMPTY_BULK;
   try {
     bulk = await cached(
-      `new-exp:${session.shop}:bulk-v2`,
+      bulkCacheKey,
       5 * 60_000,
       () => loadNewExperimentShopData(admin),
     );
@@ -405,6 +406,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       shop: session.shop,
       error: err instanceof Error ? err.message : String(err),
     });
+  }
+  // Don't let an empty themes list (likely a transient auth/scope issue right
+  // after reinstall) stay cached for 5 minutes — invalidate so the next
+  // request retries fresh.
+  if (bulk.themes.length === 0) {
+    invalidate(bulkCacheKey);
   }
 
   const rawName = session.shop.split(".")[0] ?? session.shop;
@@ -3879,6 +3886,7 @@ function ThemeChooserModal({
   onClose: () => void;
   onPick: (theme: { id: string; name: string; role: string }) => void;
 }) {
+  const revalidator = useRevalidator();
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | null>(initialThemeId || null);
 
@@ -3951,7 +3959,34 @@ function ThemeChooserModal({
               <div>Theme</div>
               <div style={{ textAlign: "right" }}>Status</div>
             </div>
-            {filtered.length === 0 ? (
+            {themes.length === 0 ? (
+              <div
+                style={{
+                  padding: 32,
+                  textAlign: "center",
+                  color: "var(--p-color-text-subdued)",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 12,
+                }}
+              >
+                <Text as="p" variant="bodyMd">
+                  Couldn&apos;t load themes from Shopify.
+                </Text>
+                <Text as="p" variant="bodySm" tone="subdued">
+                  This usually means the app was reinstalled and the token
+                  doesn&apos;t yet have the <code>read_themes</code> permission,
+                  or Shopify briefly declined the request. Try reloading.
+                </Text>
+                <Button
+                  onClick={() => revalidator.revalidate()}
+                  loading={revalidator.state === "loading"}
+                >
+                  Reload themes
+                </Button>
+              </div>
+            ) : filtered.length === 0 ? (
               <div
                 style={{
                   padding: 40,
