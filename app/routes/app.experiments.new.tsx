@@ -56,7 +56,7 @@ async function loadNewExperimentShopData(admin: any) {
           themes(first: 50) {
             nodes { id name role processing createdAt }
           }
-        }`),
+        }`).catch(() => null),
       admin.graphql(`#graphql
         query MainThemeTemplates {
           themes(first: 1, roles: [MAIN]) {
@@ -140,14 +140,21 @@ async function loadNewExperimentShopData(admin: any) {
         }`).catch(() => null),
     ]);
 
-  const themesJson = (await themesRes.json()) as {
-    data?: {
-      themes?: {
-        nodes: Array<{ id: string; name: string; role: string; createdAt: string }>;
+  let themes: Array<{ id: string; name: string; role: string; createdAt: string }> = [];
+  try {
+    if (themesRes) {
+      const themesJson = (await themesRes.json()) as {
+        data?: {
+          themes?: {
+            nodes: Array<{ id: string; name: string; role: string; createdAt: string }>;
+          };
+        };
       };
-    };
-  };
-  const themes = themesJson.data?.themes?.nodes ?? [];
+      themes = themesJson.data?.themes?.nodes ?? [];
+    }
+  } catch {
+    themes = [];
+  }
 
   // Pull template files from the main theme and bucket them by resource.
   type ThemeTemplate = { name: string; filename: string; createdAt: string; category: string };
@@ -350,18 +357,36 @@ async function loadNewExperimentShopData(admin: any) {
   };
 }
 
+const EMPTY_BULK = {
+  themes: [] as Array<{ id: string; name: string; role: string; createdAt: string }>,
+  themeTemplates: [] as Array<{ name: string; filename: string; createdAt: string; category: string }>,
+  storefrontPaths: [] as Array<{ path: string; label: string; group: string }>,
+  pricingProducts: [] as PricingProduct[],
+  shippingProfiles: [] as ShippingProfile[],
+  shippingScopeMissing: false,
+};
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
 
-  // Slow-changing shop data (themes, products, collections, delivery profiles)
-  // is cached per shop for 5 minutes. Without this cache every revalidation of
-  // this loader re-fired seven GraphQL queries that together took 1–3s and
-  // dominated perceived click-latency.
-  const bulk = await cached(
-    `new-exp:${session.shop}:bulk-v2`,
-    5 * 60_000,
-    () => loadNewExperimentShopData(admin),
-  );
+  // Everything below is best-effort. The Shopify Admin iframe renders a bare
+  // "403" page if any throw escapes this loader (shopify-app-remix turns an
+  // upstream Admin-API 4xx into a thrown Response that Remix surfaces through
+  // the error boundary). So each data source is isolated and errors are
+  // logged to Railway instead of propagated.
+  let bulk = EMPTY_BULK;
+  try {
+    bulk = await cached(
+      `new-exp:${session.shop}:bulk-v2`,
+      5 * 60_000,
+      () => loadNewExperimentShopData(admin),
+    );
+  } catch (err) {
+    console.error("[app.experiments.new] bulk shop-data load failed", {
+      shop: session.shop,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   const rawName = session.shop.split(".")[0] ?? session.shop;
   const shopName = rawName
@@ -371,18 +396,33 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   // Fetch other experiments in this shop so we can derive existing
   // mutually-exclusive groups and offer them in the group picker.
-  const otherExperiments = await prisma.experiment.findMany({
-    where: { shopDomain: session.shop },
-    select: {
-      id: true,
-      name: true,
-      type: true,
-      status: true,
-      trafficAllocation: true,
-      targeting: true,
-    },
-    orderBy: { createdAt: "desc" },
-  });
+  let otherExperiments: Array<{
+    id: string;
+    name: string;
+    type: string;
+    status: string;
+    trafficAllocation: number;
+    targeting: unknown;
+  }> = [];
+  try {
+    otherExperiments = await prisma.experiment.findMany({
+      where: { shopDomain: session.shop },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        status: true,
+        trafficAllocation: true,
+        targeting: true,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+  } catch (err) {
+    console.error("[app.experiments.new] prisma.experiment.findMany failed", {
+      shop: session.shop,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   // Derive groups from experiments' targeting blobs. We dedupe by NAME (not id)
   // so that stale duplicates from older sessions (which minted a new id under
