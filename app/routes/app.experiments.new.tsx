@@ -48,19 +48,23 @@ import {
 import { TestGroupsBar, GROUP_COLORS, MAX_GROUPS, type Group } from "../components/TestGroupsBar";
 import { cached, invalidate } from "../lib/server-cache";
 
-async function describeThrown(err: unknown): Promise<string> {
+function describeThrown(err: unknown): string {
   // @shopify/shopify-app-remix wraps upstream 4xx/5xx by `throw new Response(...)`,
   // so the thrown value is often a Response, not an Error. Stringifying a Response
-  // yields "[object Response]" — read status + body to get the real reason.
+  // yields "[object Response]" — pull status + statusText instead. Do NOT read
+  // the body: consuming the Response's stream interferes with shopify-app-remix's
+  // re-auth flow (which can replay the thrown Response), and caused /app/experiments/new.data
+  // to return a malformed turbo-stream.
   if (err instanceof Response) {
-    let body = "";
-    try {
-      body = await err.text();
-    } catch {
-      body = "<body unreadable>";
-    }
-    const trimmed = body.length > 400 ? body.slice(0, 400) + "…" : body;
-    return `HTTP ${err.status} ${err.statusText || ""} :: ${trimmed || "<empty body>"}`;
+    const hint =
+      err.status === 401
+        ? " (Unauthorized — install token is invalid or lacks read_themes scope)"
+        : err.status === 403
+          ? " (Forbidden — read_themes scope not granted to this install)"
+          : err.status >= 500
+            ? " (Shopify server error)"
+            : "";
+    return `HTTP ${err.status} ${err.statusText || ""}${hint}`;
   }
   if (err instanceof Error) return err.message;
   return String(err);
@@ -77,8 +81,8 @@ async function loadNewExperimentShopData(admin: any) {
           themes(first: 50) {
             nodes { id name role processing createdAt }
           }
-        }`).catch(async (err: unknown) => {
-        const msg = await describeThrown(err);
+        }`).catch((err: unknown) => {
+        const msg = describeThrown(err);
         console.error("[app.experiments.new] themes query threw", { error: msg });
         themesDiagnostic = `Request threw: ${msg}`;
         return null;
