@@ -48,6 +48,24 @@ import {
 import { TestGroupsBar, GROUP_COLORS, MAX_GROUPS, type Group } from "../components/TestGroupsBar";
 import { cached, invalidate } from "../lib/server-cache";
 
+async function describeThrown(err: unknown): Promise<string> {
+  // @shopify/shopify-app-remix wraps upstream 4xx/5xx by `throw new Response(...)`,
+  // so the thrown value is often a Response, not an Error. Stringifying a Response
+  // yields "[object Response]" — read status + body to get the real reason.
+  if (err instanceof Response) {
+    let body = "";
+    try {
+      body = await err.text();
+    } catch {
+      body = "<body unreadable>";
+    }
+    const trimmed = body.length > 400 ? body.slice(0, 400) + "…" : body;
+    return `HTTP ${err.status} ${err.statusText || ""} :: ${trimmed || "<empty body>"}`;
+  }
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
 async function loadNewExperimentShopData(admin: any) {
   // Captured so the client can show the real reason the Themes query failed
   // instead of a generic "no themes" message. Set below.
@@ -59,8 +77,8 @@ async function loadNewExperimentShopData(admin: any) {
           themes(first: 50) {
             nodes { id name role processing createdAt }
           }
-        }`).catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
+        }`).catch(async (err: unknown) => {
+        const msg = await describeThrown(err);
         console.error("[app.experiments.new] themes query threw", { error: msg });
         themesDiagnostic = `Request threw: ${msg}`;
         return null;
