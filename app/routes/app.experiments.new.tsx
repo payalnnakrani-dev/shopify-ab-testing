@@ -56,7 +56,12 @@ async function loadNewExperimentShopData(admin: any) {
           themes(first: 50) {
             nodes { id name role processing createdAt }
           }
-        }`).catch(() => null),
+        }`).catch((err: unknown) => {
+        console.error("[app.experiments.new] themes query threw", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return null;
+      }),
       admin.graphql(`#graphql
         query MainThemeTemplates {
           themes(first: 1, roles: [MAIN]) {
@@ -149,10 +154,24 @@ async function loadNewExperimentShopData(admin: any) {
             nodes: Array<{ id: string; name: string; role: string; createdAt: string }>;
           };
         };
+        errors?: Array<{ message: string; extensions?: { code?: string } }>;
       };
+      if (themesJson.errors?.length) {
+        console.error("[app.experiments.new] themes query returned GraphQL errors", {
+          errors: themesJson.errors,
+        });
+      }
       themes = themesJson.data?.themes?.nodes ?? [];
+      if (themes.length === 0 && !themesJson.errors?.length) {
+        console.warn("[app.experiments.new] themes query returned empty nodes without errors");
+      }
+    } else {
+      console.warn("[app.experiments.new] themesRes is null — query failed upstream");
     }
-  } catch {
+  } catch (err) {
+    console.error("[app.experiments.new] themes response parse failed", {
+      error: err instanceof Error ? err.message : String(err),
+    });
     themes = [];
   }
 

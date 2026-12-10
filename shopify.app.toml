@@ -2,12 +2,11 @@
 
 client_id = "d40e82a3d2b20924e29e8a79c67ab363"
 name = "ConvertLab"
-application_url = "https://yelp-mutate-eatable.ngrok-free.dev"
+application_url = "https://shopify-ab-testing-production.up.railway.app"
 embedded = true
 
 [build]
 automatically_update_urls_on_dev = true
-dev_store_url = "payal-demo-store.myshopify.com"
 
 [webhooks]
 api_version = "2026-10"
@@ -40,9 +39,9 @@ use_legacy_install_flow = false
 
 [auth]
 redirect_urls = [
-  "https://yelp-mutate-eatable.ngrok-free.dev/auth/callback",
-  "https://yelp-mutate-eatable.ngrok-free.dev/auth/shopify/callback",
-  "https://yelp-mutate-eatable.ngrok-free.dev/api/auth/callback"
+  "https://shopify-ab-testing-production.up.railway.app/auth/callback",
+  "https://shopify-ab-testing-production.up.railway.app/auth/shopify/callback",
+  "https://shopify-ab-testing-production.up.railway.app/api/auth/callback"
 ]
 
 [pos]

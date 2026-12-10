@@ -22,7 +22,7 @@
 <script id="convertlab-config" type="application/json">
   {
     "shop": {{ shop.permanent_domain | json }},
-    "endpoint": {{ block.settings.endpoint | default: "https://yelp-mutate-eatable.ngrok-free.dev" | json }},
+    "endpoint": {{ block.settings.endpoint | default: "https://shopify-ab-testing-production.up.railway.app" | json }},
     "customer": {% if customer %}{ "id": {{ customer.id | json }}, "tags": {{ customer.tags | json }} }{% else %}null{% endif %}
   }
 </script>
