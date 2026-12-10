@@ -49,6 +49,9 @@ import { TestGroupsBar, GROUP_COLORS, MAX_GROUPS, type Group } from "../componen
 import { cached, invalidate } from "../lib/server-cache";
 
 async function loadNewExperimentShopData(admin: any) {
+  // Captured so the client can show the real reason the Themes query failed
+  // instead of a generic "no themes" message. Set below.
+  let themesDiagnostic: string | null = null;
   const [themesRes, templatesRes, pagesRes, productsRes, collectionsRes, blogsRes, deliveryRes] =
     await Promise.all([
       admin.graphql(`#graphql
@@ -57,9 +60,9 @@ async function loadNewExperimentShopData(admin: any) {
             nodes { id name role processing createdAt }
           }
         }`).catch((err: unknown) => {
-        console.error("[app.experiments.new] themes query threw", {
-          error: err instanceof Error ? err.message : String(err),
-        });
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("[app.experiments.new] themes query threw", { error: msg });
+        themesDiagnostic = `Request threw: ${msg}`;
         return null;
       }),
       admin.graphql(`#graphql
@@ -154,25 +157,34 @@ async function loadNewExperimentShopData(admin: any) {
             nodes: Array<{ id: string; name: string; role: string; createdAt: string }>;
           };
         };
-        errors?: Array<{ message: string; extensions?: { code?: string } }>;
+        errors?: Array<{
+          message: string;
+          extensions?: { code?: string; requestId?: string };
+        }>;
       };
       if (themesJson.errors?.length) {
         console.error("[app.experiments.new] themes query returned GraphQL errors", {
           errors: themesJson.errors,
         });
+        themesDiagnostic = themesJson.errors
+          .map((e) => `${e.extensions?.code ?? "ERROR"}: ${e.message}`)
+          .join(" | ");
       }
       themes = themesJson.data?.themes?.nodes ?? [];
-      if (themes.length === 0 && !themesJson.errors?.length) {
+      if (themes.length === 0 && !themesJson.errors?.length && !themesDiagnostic) {
         console.warn("[app.experiments.new] themes query returned empty nodes without errors");
+        themesDiagnostic =
+          "Shopify returned data.themes.nodes = [] with no errors. The access token likely lacks read_themes.";
       }
-    } else {
+    } else if (!themesDiagnostic) {
       console.warn("[app.experiments.new] themesRes is null — query failed upstream");
+      themesDiagnostic = "Themes query returned null response.";
     }
   } catch (err) {
-    console.error("[app.experiments.new] themes response parse failed", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[app.experiments.new] themes response parse failed", { error: msg });
     themes = [];
+    themesDiagnostic = `Response parse failed: ${msg}`;
   }
 
   // Pull template files from the main theme and bucket them by resource.
@@ -368,6 +380,7 @@ async function loadNewExperimentShopData(admin: any) {
 
   return {
     themes,
+    themesDiagnostic: themes.length === 0 ? themesDiagnostic : null,
     themeTemplates,
     storefrontPaths,
     pricingProducts,
@@ -378,6 +391,7 @@ async function loadNewExperimentShopData(admin: any) {
 
 const EMPTY_BULK = {
   themes: [] as Array<{ id: string; name: string; role: string; createdAt: string }>,
+  themesDiagnostic: null as string | null,
   themeTemplates: [] as Array<{ name: string; filename: string; createdAt: string; category: string }>,
   storefrontPaths: [] as Array<{ path: string; label: string; group: string }>,
   pricingProducts: [] as PricingProduct[],
@@ -612,6 +626,7 @@ function pickForGroup(allConfigs: Record<string, any>, groupKey: string) {
 export default function NewExperiment() {
   const {
     themes,
+    themesDiagnostic,
     themeTemplates,
     shopName,
     storefrontUrl,
@@ -662,6 +677,7 @@ export default function NewExperiment() {
       primaryCard={primaryCard}
       resetPrimary={() => setPrimaryCardId(null)}
       themes={themes}
+      themesDiagnostic={themesDiagnostic}
       themeTemplates={themeTemplates}
       actionError={actionData?.error}
       submitting={submitting}
@@ -725,6 +741,7 @@ function Builder({
   primaryCard,
   resetPrimary,
   themes,
+  themesDiagnostic,
   themeTemplates,
   actionError,
   submitting,
@@ -740,6 +757,7 @@ function Builder({
   primaryCard: ExperienceCard;
   resetPrimary: () => void;
   themes: Array<{ id: string; name: string; role: string; createdAt: string }>;
+  themesDiagnostic: string | null;
   themeTemplates: Array<{ name: string; filename: string; createdAt: string; category: string }>;
   actionError?: string;
   submitting: boolean;
@@ -1130,6 +1148,7 @@ function Builder({
       {themeModalFor !== null ? (
         <ThemeChooserModal
           themes={themes}
+          themesDiagnostic={themesDiagnostic}
           initialThemeId={draftThemeId}
           onClose={() => setThemeModalFor(null)}
           onPick={(theme) => {
@@ -3877,11 +3896,13 @@ function AutocompleteUrlField({
 
 function ThemeChooserModal({
   themes,
+  themesDiagnostic,
   initialThemeId,
   onClose,
   onPick,
 }: {
   themes: Array<{ id: string; name: string; role: string; createdAt: string }>;
+  themesDiagnostic: string | null;
   initialThemeId: string;
   onClose: () => void;
   onPick: (theme: { id: string; name: string; role: string }) => void;
@@ -3979,6 +4000,26 @@ function ThemeChooserModal({
                   doesn&apos;t yet have the <code>read_themes</code> permission,
                   or Shopify briefly declined the request. Try reloading.
                 </Text>
+                {themesDiagnostic ? (
+                  <div
+                    style={{
+                      marginTop: 4,
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      background: "var(--p-color-bg-fill-caution-secondary)",
+                      border: "1px solid var(--p-color-border-caution)",
+                      color: "var(--p-color-text-caution)",
+                      fontSize: 12,
+                      fontFamily:
+                        "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                      textAlign: "left",
+                      maxWidth: 560,
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {themesDiagnostic}
+                  </div>
+                ) : null}
                 <Button
                   onClick={() => revalidator.revalidate()}
                   loading={revalidator.state === "loading"}
