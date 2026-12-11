@@ -21,8 +21,20 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     queryError = err instanceof Error ? err.message : String(err);
   }
 
+  // Masked so we can confirm WHICH app Railway is authenticating as without
+  // exposing the full key. Must match the client_id in shopify.app.toml
+  // (d40e82a3d2b20924e29e8a79c67ab363) — if it starts with anything else,
+  // Railway is running as a different app than the one `shopify app deploy`
+  // updated, so installs never pick up the newly-declared scopes.
+  const rawApiKey = process.env.SHOPIFY_API_KEY ?? "";
+  const apiKeyMasked = rawApiKey
+    ? `${rawApiKey.slice(0, 6)}…${rawApiKey.slice(-4)} (len ${rawApiKey.length})`
+    : "(SHOPIFY_API_KEY not set!)";
+
   const body = {
     shop: session.shop,
+    runningAsApiKey: apiKeyMasked,
+    expectedApiKeyPrefix: "d40e82…c363",
     sessionScope: session.scope ?? null,
     codeExpectsRequiredScopes: REQUIRED_SCOPES,
     shopifyReports: queried,
