@@ -4637,6 +4637,10 @@ function VisualEditor({
     themes.find((t) => t.role === "MAIN")?.id ?? themes[0]?.id ?? "",
   );
   const [frameLoading, setFrameLoading] = useState(true);
+  const [variantMenuOpen, setVariantMenuOpen] = useState(false);
+  // Control is the unchanged baseline: it's view-only, never edited.
+  const controlKey = groups.find((g) => g.isControl)?.key;
+  const isControlActive = activeGroupKey === controlKey;
   // Element-edit state: when an element on the storefront iframe is selected
   // (via postMessage from the theme extension's inspector overlay), these
   // hold the pending edit so Save/Discard can act on it.
@@ -4707,12 +4711,24 @@ function VisualEditor({
   // listener without re-subscribing on every change.
   const editsRef = useRef(visualEdits);
   const groupRef = useRef(activeGroupKey);
+  const controlActiveRef = useRef(isControlActive);
   useEffect(() => {
     editsRef.current = visualEdits;
   }, [visualEdits]);
   useEffect(() => {
     groupRef.current = activeGroupKey;
   }, [activeGroupKey]);
+  useEffect(() => {
+    controlActiveRef.current = isControlActive;
+  }, [isControlActive]);
+
+  // Control is view-only: force Navigate mode and never keep a pending edit.
+  useEffect(() => {
+    if (isControlActive) {
+      if (mode === "select") setMode("navigate");
+      setSelectedEl(null);
+    }
+  }, [isControlActive, mode]);
 
   function replayEdits() {
     const list = editsRef.current[groupRef.current] ?? [];
@@ -4729,6 +4745,7 @@ function VisualEditor({
       if (d.type === "ready") {
         replayEdits();
       } else if (d.type === "element_selected") {
+        if (controlActiveRef.current) return; // control is view-only
         setSelectedEl({
           selector: String(d.selector || ""),
           originalText: String(d.text || ""),
@@ -4865,16 +4882,78 @@ function VisualEditor({
             <Text as="p" variant="bodySm" fontWeight="semibold">
               Select a variant
             </Text>
-            <Select
-              label=""
-              labelHidden
-              options={groups.map((g, i) => ({
-                label: `${dotFor(GROUP_COLORS[i % GROUP_COLORS.length])} ${g.name}`,
-                value: g.key,
-              }))}
-              value={activeGroupKey}
-              onChange={(v) => setActiveGroupKey(v)}
-            />
+            <Popover
+              active={variantMenuOpen}
+              onClose={() => setVariantMenuOpen(false)}
+              fullWidth
+              activator={
+                <button
+                  type="button"
+                  onClick={() => setVariantMenuOpen((o) => !o)}
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "7px 10px",
+                    border: "1px solid var(--p-color-border)",
+                    borderRadius: 8,
+                    background: "var(--p-color-bg-surface)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <Dot color={activeColor} />
+                    <Text as="span" variant="bodyMd" truncate>
+                      {activeGroup?.name}
+                    </Text>
+                    {isControlActive ? <Badge>View only</Badge> : null}
+                  </span>
+                  <Icon source={ChevronDownIcon} tone="subdued" />
+                </button>
+              }
+            >
+              <div style={{ padding: 4, minWidth: 220 }}>
+                {groups.map((g, i) => {
+                  const color = GROUP_COLORS[i % GROUP_COLORS.length];
+                  const selected = g.key === activeGroupKey;
+                  return (
+                    <button
+                      key={g.key}
+                      type="button"
+                      onClick={() => {
+                        setActiveGroupKey(g.key);
+                        setVariantMenuOpen(false);
+                      }}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "8px 10px",
+                        border: "none",
+                        borderRadius: 6,
+                        background: selected
+                          ? "var(--p-color-bg-surface-selected)"
+                          : "transparent",
+                        cursor: "pointer",
+                        textAlign: "left",
+                      }}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                        <Dot color={color} />
+                        <Text as="span" variant="bodyMd" truncate>
+                          {g.name}
+                        </Text>
+                      </span>
+                      {g.isControl ? <Badge>View only</Badge> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </Popover>
           </BlockStack>
 
           <div style={{ borderTop: "1px solid var(--p-color-border)" }} />
@@ -4886,7 +4965,27 @@ function VisualEditor({
               </Text>
               <Icon source={ChevronUpIcon} />
             </InlineStack>
-            {selectedEl ? (
+            {isControlActive ? (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  textAlign: "center",
+                  padding: "28px 8px",
+                  gap: 10,
+                }}
+              >
+                <Badge>View only</Badge>
+                <Text as="p" variant="bodyMd" fontWeight="semibold">
+                  Control is view only
+                </Text>
+                <Text as="p" variant="bodySm" tone="subdued">
+                  The Control group is your unchanged baseline, shown to half your
+                  visitors for comparison. Switch to a test variant to make edits.
+                </Text>
+              </div>
+            ) : selectedEl ? (
               <ElementEditPanel
                 editTab={editTab}
                 setEditTab={setEditTab}
@@ -5051,6 +5150,7 @@ function VisualEditor({
                 selected={mode === "select"}
                 onClick={() => setMode("select")}
                 icon="⌖"
+                disabled={isControlActive}
               >
                 Select
               </ToolbarPill>
@@ -5520,25 +5620,30 @@ function ToolbarPill({
   onClick,
   icon,
   children,
+  disabled,
 }: {
   selected: boolean;
   onClick: () => void;
   icon: string;
   children: React.ReactNode;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={disabled ? undefined : onClick}
+      disabled={disabled}
+      title={disabled ? "Control is view only — switch to a test variant to edit" : undefined}
       style={{
         border: "none",
         background: selected ? "white" : "transparent",
-        color: "var(--p-color-text)",
+        color: disabled ? "var(--p-color-text-disabled)" : "var(--p-color-text)",
         padding: "5px 12px",
         borderRadius: 6,
         fontSize: 13,
         fontWeight: 500,
-        cursor: "pointer",
+        cursor: disabled ? "not-allowed" : "pointer",
+        opacity: disabled ? 0.6 : 1,
         boxShadow: selected ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
         display: "flex",
         alignItems: "center",
