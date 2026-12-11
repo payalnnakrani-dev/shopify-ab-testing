@@ -49,6 +49,18 @@ import { TestGroupsBar, GROUP_COLORS, MAX_GROUPS, type Group } from "../componen
 import { cached, invalidate } from "../lib/server-cache";
 import { signShop } from "../utils/preview-proxy.server";
 
+/** A single element edit captured in the Visual Editor for one variant. */
+type VisualEdit = {
+  selector: string;
+  mode: "text" | "html";
+  text?: string;
+  html?: string;
+  hide?: boolean;
+  label?: string;
+  /** Original text, kept for the saved-edits list / reference. */
+  originalText?: string;
+};
+
 function describeThrown(err: unknown): string {
   // @shopify/shopify-app-remix wraps upstream 4xx/5xx by `throw new Response(...)`,
   // so the thrown value is often a Response, not an Error. Stringifying a Response
@@ -906,6 +918,21 @@ function Builder({
 
   // Visual editor overlay
   const [visualEditorGroup, setVisualEditorGroup] = useState<string | null>(null);
+  // Element edits captured in the Visual Editor, keyed by variant (group) key.
+  // Serialized into testTypeConfigs.visual_editor.byGroup on submit.
+  const [visualEdits, setVisualEdits] = useState<Record<string, VisualEdit[]>>({});
+  function saveVisualEdit(groupKey: string, edit: VisualEdit) {
+    setVisualEdits((prev) => {
+      const list = (prev[groupKey] ?? []).filter((e) => e.selector !== edit.selector);
+      return { ...prev, [groupKey]: [...list, edit] };
+    });
+  }
+  function removeVisualEdit(groupKey: string, selector: string) {
+    setVisualEdits((prev) => ({
+      ...prev,
+      [groupKey]: (prev[groupKey] ?? []).filter((e) => e.selector !== selector),
+    }));
+  }
 
   function addGroup() {
     if (groups.length >= MAX_GROUPS) return;
@@ -983,7 +1010,13 @@ function Builder({
     cardId: primaryCard.id,
     name,
     groups: JSON.stringify(groups),
-    testTypeConfigs: JSON.stringify(configs),
+    testTypeConfigs: JSON.stringify(
+      // Fold the Visual Editor's element edits into the stored config under a
+      // dedicated card key so convertlab.js can apply them per variant at runtime.
+      Object.values(visualEdits).some((list) => list.length)
+        ? { ...configs, visual_editor: { byGroup: visualEdits } }
+        : configs,
+    ),
     targeting: JSON.stringify({
       audience: { visitorTypes, countries, trafficSources, deviceTypes },
       stylesJs: { byGroup: stylesByGroup },
@@ -1242,6 +1275,9 @@ function Builder({
           storefrontUrl={storefrontUrl}
           storefrontPaths={storefrontPaths}
           themes={themes}
+          visualEdits={visualEdits}
+          onSaveEdit={saveVisualEdit}
+          onRemoveEdit={removeVisualEdit}
           onClose={() => setVisualEditorGroup(null)}
         />
       ) : null}
@@ -4573,6 +4609,9 @@ function VisualEditor({
   storefrontUrl,
   storefrontPaths,
   themes,
+  visualEdits,
+  onSaveEdit,
+  onRemoveEdit,
   onClose,
 }: {
   groups: Group[];
@@ -4582,6 +4621,9 @@ function VisualEditor({
   storefrontUrl: string;
   storefrontPaths: Array<{ path: string; label: string; group: string }>;
   themes: Array<{ id: string; name: string; role: string; createdAt: string }>;
+  visualEdits: Record<string, VisualEdit[]>;
+  onSaveEdit: (groupKey: string, edit: VisualEdit) => void;
+  onRemoveEdit: (groupKey: string, selector: string) => void;
   onClose: () => void;
 }) {
   // Read straight from the route loader (VisualEditor lives in the same module)
@@ -4636,6 +4678,8 @@ function VisualEditor({
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+  // Switching variant is in the deps so the iframe reloads to a clean page and
+  // then replays that variant's saved edits (see the "ready" handler below).
   const frameSrc = useMemo(() => {
     const params = new URLSearchParams();
     params.set("shop", shopHost);
@@ -4646,17 +4690,45 @@ function VisualEditor({
     params.set("path", path && path.startsWith("/") ? path : `/${path || ""}`);
     return `/preview-proxy?${params.toString()}`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shopHost, previewSig, previewThemeNumeric, path]);
+  }, [shopHost, previewSig, previewThemeNumeric, path, activeGroupKey]);
 
-  // Receive element-selection events from the iframe (convertlab.js posts them
-  // when the merchant clicks inside the storefront preview in "select" mode).
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  function postToIframe(msg: Record<string, unknown>) {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        { source: "convertlab-admin", ...msg },
+        "*",
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+  // Keep the latest edits/variant reachable from the (once-registered) message
+  // listener without re-subscribing on every change.
+  const editsRef = useRef(visualEdits);
+  const groupRef = useRef(activeGroupKey);
+  useEffect(() => {
+    editsRef.current = visualEdits;
+  }, [visualEdits]);
+  useEffect(() => {
+    groupRef.current = activeGroupKey;
+  }, [activeGroupKey]);
+
+  function replayEdits() {
+    const list = editsRef.current[groupRef.current] ?? [];
+    if (list.length) postToIframe({ type: "apply_edits", edits: list });
+  }
+
+  // Receive events from the iframe inspector: element selections (click in
+  // "select" mode) and the one-time "ready" ping (replay saved edits then).
   useEffect(() => {
     function onMessage(e: MessageEvent) {
       const d = e.data;
       if (!d || typeof d !== "object") return;
       if (d.source !== "convertlab-editor") return;
-      if (d.type === "element_selected") {
+      if (d.type === "ready") {
+        replayEdits();
+      } else if (d.type === "element_selected") {
         setSelectedEl({
           selector: String(d.selector || ""),
           originalText: String(d.text || ""),
@@ -4669,6 +4741,7 @@ function VisualEditor({
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // When mode flips in the parent, tell the iframe so it can toggle its
@@ -4809,7 +4882,20 @@ function VisualEditor({
                   setElementLabel("");
                 }}
                 onSave={() => {
-                  // TODO: persist to variant payload — stub for now matches reference UI.
+                  if (!selectedEl) return;
+                  const edit: VisualEdit = {
+                    selector: selectedEl.selector,
+                    mode: editTab,
+                    hide: hideElement,
+                    label: elementLabel || undefined,
+                    originalText: selectedEl.originalText,
+                    ...(editTab === "html"
+                      ? { html: editHtml }
+                      : { text: editText }),
+                  };
+                  // Persist on the variant and apply it live in the preview.
+                  onSaveEdit(activeGroupKey, edit);
+                  postToIframe({ type: "apply_edit", edit });
                   setSelectedEl(null);
                   setEditText("");
                   setEditHtml("");
@@ -4853,6 +4939,58 @@ function VisualEditor({
               </Text>
             </div>
             )}
+
+            {(visualEdits[activeGroupKey]?.length ?? 0) > 0 ? (
+              <div style={{ borderTop: "1px solid var(--p-color-border)", paddingTop: 12 }}>
+                <BlockStack gap="150">
+                  <Text as="p" variant="bodySm" fontWeight="semibold">
+                    Saved edits ({visualEdits[activeGroupKey].length})
+                  </Text>
+                  {visualEdits[activeGroupKey].map((e) => (
+                    <div
+                      key={e.selector}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "6px 8px",
+                        background: "var(--p-color-bg-surface-secondary)",
+                        borderRadius: 6,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <Text as="p" variant="bodySm" truncate>
+                          {e.label ||
+                            (e.hide
+                              ? "Hidden element"
+                              : e.mode === "html"
+                                ? "HTML edit"
+                                : e.text || "Text edit")}
+                        </Text>
+                        <Text as="p" variant="bodyXs" tone="subdued" truncate>
+                          {e.selector}
+                        </Text>
+                      </div>
+                      <Button
+                        variant="tertiary"
+                        tone="critical"
+                        icon={DeleteIcon}
+                        accessibilityLabel="Remove edit"
+                        onClick={() => {
+                          onRemoveEdit(activeGroupKey, e.selector);
+                          // Reload the preview so the removed edit is undone.
+                          if (iframeRef.current) {
+                            // eslint-disable-next-line no-self-assign
+                            iframeRef.current.src = iframeRef.current.src;
+                          }
+                        }}
+                      />
+                    </div>
+                  ))}
+                </BlockStack>
+              </div>
+            ) : null}
           </BlockStack>
         </aside>
 

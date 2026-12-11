@@ -120,8 +120,28 @@
   // have multiple of these configured — e.g. visual_editor + styles_js — and
   // all of them run for the same visitor, keyed off the same assignment.
   function applyVisualEditor(cfg) {
-    if (!cfg || typeof cfg !== "object") return;
+    if (!cfg) return;
     try {
+      // New shape: an array of element edits captured in the Visual Editor,
+      // each { selector, mode, text?, html?, hide? }.
+      if (Array.isArray(cfg)) {
+        cfg.forEach(function (ed) {
+          if (!ed || !ed.selector) return;
+          var nodes;
+          try { nodes = document.querySelectorAll(ed.selector); } catch (_e) { return; }
+          Array.prototype.forEach.call(nodes, function (el) {
+            if (ed.hide) { el.style.setProperty("display", "none", "important"); return; }
+            if (ed.html != null && ed.mode === "html") {
+              try { el.outerHTML = ed.html; } catch (_e) {}
+            } else if (ed.text != null) {
+              el.textContent = ed.text;
+            }
+          });
+        });
+        return;
+      }
+      if (typeof cfg !== "object") return;
+      // Legacy shape: headline/body/hideSelectors.
       if (cfg.headline != null && cfg.headlineSelector) {
         document.querySelectorAll(cfg.headlineSelector).forEach(function (el) {
           el.textContent = cfg.headline;

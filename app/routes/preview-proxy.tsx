@@ -47,6 +47,108 @@ function errorPage(message: string, status: number): Response {
   });
 }
 
+// Element inspector injected into the proxied preview (editor mode only), so
+// "Select" works even when the ConvertLab theme app-embed isn't enabled on the
+// storefront. Mirrors the inspector in extensions/convertlab-theme/assets/
+// convertlab.js: hover-highlight in select mode, click posts the element's
+// selector/text/html to the admin, and it listens for set_mode toggles.
+const INSPECTOR_SCRIPT = `
+(function(){
+  if (window.__CL_INSPECTOR_ACTIVE__) return; // don't double up with the app-embed
+  window.__CL_INSPECTOR_ACTIVE__ = true;
+  var CFG = window.__CL_PROXY__ || {};
+  var currentMode = CFG.mode || "navigate";
+  var HIGHLIGHT_STYLE = "outline: 2px solid #22c55e !important;outline-offset: 2px !important;cursor: pointer !important;";
+  var SELECT_BORDER = "outline: 3px solid #22c55e !important;outline-offset: 2px !important;";
+  var hovered = null, selected = null;
+  function cssSelectorFor(el){
+    if (!el || el === document.body) return "body";
+    if (el.id) return "#" + CSS.escape(el.id);
+    var parts = [], n = el;
+    while (n && n.nodeType === 1 && n !== document.body && parts.length < 5) {
+      var part = n.tagName.toLowerCase();
+      if (n.classList && n.classList.length) {
+        part += "." + Array.prototype.slice.call(n.classList).slice(0,2).map(CSS.escape).join(".");
+      }
+      var sib = n.parentNode ? Array.prototype.filter.call(n.parentNode.children, function(c){ return c.tagName === n.tagName; }) : [];
+      if (sib.length > 1) part += ":nth-of-type(" + (sib.indexOf(n)+1) + ")";
+      parts.unshift(part);
+      n = n.parentNode;
+    }
+    return parts.join(" > ");
+  }
+  function clearHover(){
+    if (hovered && hovered !== selected) {
+      hovered.style.cssText = hovered.getAttribute("data-cl-prev-style") || "";
+      hovered.removeAttribute("data-cl-prev-style");
+    }
+    hovered = null;
+  }
+  function onOver(e){
+    if (currentMode !== "select") return;
+    var t = e.target;
+    if (!t || t === selected) return;
+    clearHover();
+    hovered = t;
+    t.setAttribute("data-cl-prev-style", t.getAttribute("style") || "");
+    t.style.cssText = (t.getAttribute("style") || "") + ";" + HIGHLIGHT_STYLE;
+  }
+  function onOut(e){ if (currentMode === "select" && e.target === hovered) clearHover(); }
+  function onClick(e){
+    if (currentMode !== "select") return;
+    e.preventDefault(); e.stopPropagation();
+    var t = e.target;
+    if (selected && selected !== t) {
+      selected.style.cssText = selected.getAttribute("data-cl-prev-style") || "";
+      selected.removeAttribute("data-cl-prev-style");
+    }
+    selected = t;
+    clearHover();
+    t.setAttribute("data-cl-prev-style", t.getAttribute("style") || "");
+    t.style.cssText = (t.getAttribute("style") || "") + ";" + SELECT_BORDER;
+    try {
+      window.parent.postMessage({
+        source: "convertlab-editor",
+        type: "element_selected",
+        selector: cssSelectorFor(t),
+        text: t.textContent || "",
+        html: t.outerHTML || "",
+      }, "*");
+    } catch(_e) {}
+  }
+  function applyEdit(ed){
+    if (!ed || !ed.selector) return;
+    var nodes;
+    try { nodes = document.querySelectorAll(ed.selector); } catch(_e){ return; }
+    Array.prototype.forEach.call(nodes, function(el){
+      if (ed.hide) { el.style.setProperty("display", "none", "important"); return; }
+      if (ed.html != null && ed.mode === "html") {
+        try { el.outerHTML = ed.html; } catch(_e){}
+      } else if (ed.text != null) {
+        el.textContent = ed.text;
+      }
+    });
+  }
+  document.addEventListener("mouseover", onOver, true);
+  document.addEventListener("mouseout", onOut, true);
+  document.addEventListener("click", onClick, true);
+  window.addEventListener("message", function(e){
+    var d = e && e.data;
+    if (!d || d.source !== "convertlab-admin") return;
+    if (d.type === "set_mode") {
+      currentMode = String(d.mode || "navigate");
+      if (currentMode !== "select") clearHover();
+    } else if (d.type === "apply_edit") {
+      applyEdit(d.edit);
+    } else if (d.type === "apply_edits" && Array.isArray(d.edits)) {
+      d.edits.forEach(applyEdit);
+    }
+  });
+  // Tell the admin we're ready so it can replay this variant's saved edits.
+  try { window.parent.postMessage({ source: "convertlab-editor", type: "ready" }, "*"); } catch(_e){}
+})();
+`;
+
 // Injected into the proxied page so link clicks in "navigate" mode reload the
 // iframe through the proxy instead of hitting the real (un-frameable) storefront.
 const NAV_SCRIPT = `
@@ -123,6 +225,7 @@ function rewriteHtml(
       `<script>window.__CL_PROXY__=` +
       JSON.stringify(cfg).replace(/</g, "\\u003c") +
       `;</script>`;
+    inject += `<script>${INSPECTOR_SCRIPT}</script>`;
     inject += `<script>${NAV_SCRIPT}</script>`;
   }
 
