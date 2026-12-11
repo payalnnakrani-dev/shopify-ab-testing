@@ -47,6 +47,7 @@ import {
 } from "../components/ExperimentTypePicker";
 import { TestGroupsBar, GROUP_COLORS, MAX_GROUPS, type Group } from "../components/TestGroupsBar";
 import { cached, invalidate } from "../lib/server-cache";
+import { signShop } from "../utils/preview-proxy.server";
 
 function describeThrown(err: unknown): string {
   // @shopify/shopify-app-remix wraps upstream 4xx/5xx by `throw new Response(...)`,
@@ -553,6 +554,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     shopName,
     shopDomain: session.shop,
     storefrontUrl: `https://${session.shop}`,
+    // Signed shop for the storefront preview proxy (/preview-proxy). Lets the
+    // Visual Editor embed the storefront despite Shopify's frame-ancestors 'none'.
+    previewSig: signShop(session.shop),
     otherExperiments: otherExperiments.map((e) => ({
       id: e.id,
       name: e.name,
@@ -4580,6 +4584,9 @@ function VisualEditor({
   themes: Array<{ id: string; name: string; role: string; createdAt: string }>;
   onClose: () => void;
 }) {
+  // Read straight from the route loader (VisualEditor lives in the same module)
+  // to avoid threading the signed-shop value through every intermediate component.
+  const { previewSig } = useLoaderData<typeof loader>();
   const [mode, setMode] = useState<"select" | "navigate">("navigate");
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [path, setPath] = useState("/");
@@ -4617,15 +4624,29 @@ function VisualEditor({
     const m = String(t.id).match(/(\d+)$/);
     return m ? m[1] : "";
   })();
-  const frameSrc = (() => {
-    const base = `${storefrontUrl}${path.startsWith("/") ? "" : "/"}${path}`;
-    const sep = base.includes("?") ? "&" : "?";
-    const params: string[] = [];
-    if (previewThemeNumeric) params.push(`preview_theme_id=${previewThemeNumeric}`);
-    params.push("cl_editor=1");
-    params.push(`cl_editor_mode=${mode}`);
-    return base + sep + params.join("&");
-  })();
+  // Shopify sends `X-Frame-Options: DENY` + `frame-ancestors 'none'` on every
+  // storefront page, so we can't embed the storefront URL directly — the iframe
+  // points at our own `/preview-proxy`, which re-serves the storefront from our
+  // origin with the framing restrictions stripped. See app/routes/preview-proxy.tsx.
+  const shopHost = storefrontUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  // Keep the current mode out of the URL deps: toggling Select/Navigate is sent
+  // to the iframe via a `set_mode` postMessage (below) so it doesn't reload. A
+  // navigation (path/theme change) carries whatever mode is live at that moment.
+  const modeRef = useRef(mode);
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+  const frameSrc = useMemo(() => {
+    const params = new URLSearchParams();
+    params.set("shop", shopHost);
+    params.set("sig", previewSig);
+    if (previewThemeNumeric) params.set("theme", previewThemeNumeric);
+    params.set("cl_editor", "1");
+    params.set("cl_editor_mode", modeRef.current);
+    params.set("path", path && path.startsWith("/") ? path : `/${path || ""}`);
+    return `/preview-proxy?${params.toString()}`;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shopHost, previewSig, previewThemeNumeric, path]);
 
   // Receive element-selection events from the iframe (convertlab.js posts them
   // when the merchant clicks inside the storefront preview in "select" mode).
