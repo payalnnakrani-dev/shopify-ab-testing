@@ -29,7 +29,7 @@ const APP_SCOPES = [
 const shopify = shopifyApp({
   apiKey: process.env.SHOPIFY_API_KEY,
   apiSecretKey: process.env.SHOPIFY_API_SECRET || "",
-  apiVersion: ApiVersion.January25,
+  apiVersion: ApiVersion.July26,
   scopes: APP_SCOPES,
   appUrl: process.env.SHOPIFY_APP_URL || "",
   authPathPrefix: "/auth",
@@ -37,7 +37,14 @@ const shopify = shopifyApp({
   distribution: AppDistribution.AppStore,
   future: {
     unstable_newEmbeddedAuthStrategy: true,
-    removeRest: true,
+    // Shopify stopped accepting legacy non-expiring offline tokens for the
+    // Admin API (every call 403s with "Non-expiring access tokens are no
+    // longer accepted"). This flag makes token exchange request EXPIRING
+    // offline tokens (sends expiring=1) and auto-refreshes them using the
+    // refresh token stored on the session. Requires shopify-app-remix >= 4.1,
+    // Prisma session storage, and the refreshToken/refreshTokenExpires columns
+    // on the Session model. Must be paired with `shopify app deploy`.
+    expiringOfflineAccessTokens: true,
   },
   ...(process.env.SHOP_CUSTOM_DOMAIN
     ? { customShopDomains: [process.env.SHOP_CUSTOM_DOMAIN] }
@@ -45,7 +52,7 @@ const shopify = shopifyApp({
 });
 
 export default shopify;
-export const apiVersion = ApiVersion.January25;
+export const apiVersion = ApiVersion.July26;
 export const addDocumentResponseHeaders = shopify.addDocumentResponseHeaders;
 export const authenticate = shopify.authenticate;
 export const unauthenticated = shopify.unauthenticated;

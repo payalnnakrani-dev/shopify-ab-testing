@@ -20,24 +20,24 @@
     "test": "node --test \"app/**/*.test.ts\""
   },
   "dependencies": {
-    "@prisma/client": "6.16.2",
-    "@remix-run/node": "2.16.8",
-    "@remix-run/react": "2.16.8",
-    "@remix-run/serve": "2.16.8",
+    "@prisma/client": "^6.19.0",
+    "@remix-run/node": "^2.17.5",
+    "@remix-run/react": "^2.17.5",
+    "@remix-run/serve": "^2.17.5",
     "@shopify/app-bridge-react": "4.1.6",
     "@shopify/polaris": "13.9.5",
-    "@shopify/shopify-app-remix": "3.7.0",
-    "@shopify/shopify-app-session-storage-prisma": "6.0.1",
-    "isbot": "5.1.17",
+    "@shopify/shopify-app-remix": "^4.2.1",
+    "@shopify/shopify-app-session-storage-prisma": "^9.0.1",
+    "isbot": "^5.1.40",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },
   "devDependencies": {
-    "@remix-run/dev": "2.16.8",
+    "@remix-run/dev": "^2.17.5",
     "@types/node": "22.9.0",
     "@types/react": "18.3.12",
     "@types/react-dom": "18.3.1",
-    "prisma": "6.16.2",
+    "prisma": "^6.19.0",
     "typescript": "5.6.3",
     "vite": "5.4.11",
     "vite-tsconfig-paths": "5.1.3"

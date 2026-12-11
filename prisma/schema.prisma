@@ -22,6 +22,11 @@ model Session {
   scope         String?
   expires       DateTime?
   accessToken   String
+  // Expiring offline access tokens (Shopify migration). The library refreshes
+  // the access token with refreshToken before/at `expires`, and stores the new
+  // pair here. Nullable so legacy rows and online sessions still validate.
+  refreshToken        String?
+  refreshTokenExpires DateTime?
   userId        BigInt?
   firstName     String?
   lastName      String?
