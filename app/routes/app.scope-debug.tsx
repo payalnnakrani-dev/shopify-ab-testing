@@ -59,6 +59,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   let attempt2Shop: unknown = null;
   let reExchangeError: string | null = null;
 
+  // Raw probe: hit the GraphQL endpoint directly with the access token across
+  // several API versions, bypassing the shopify-api client's pinned version.
+  // If an old version 403s but a current one (2026-10) returns 200, the bug is
+  // purely the API version in the URL.
+  let apiVersionProbe: unknown = null;
+
   if (attempt1 && "status" in attempt1 && (attempt1.status === 401 || attempt1.status === 403)) {
     await purgeShopSessions(first.session.shop);
     purged = true;
@@ -69,6 +75,35 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       attempt2Shop = await describe("shop#2 (fresh token, no scope needed)", () =>
         second.admin.graphql(SHOP_Q),
       );
+
+      const token = (second.session as any).accessToken as string | undefined;
+      const shop = second.session.shop;
+      if (token) {
+        const rawFetch = async (version: string) => {
+          try {
+            const r = await fetch(`https://${shop}/admin/api/${version}/graphql.json`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Shopify-Access-Token": token,
+              },
+              body: JSON.stringify({ query: "{ shop { name } }" }),
+            });
+            const text = await r.text();
+            return { version, status: r.status, body: text.slice(0, 200) };
+          } catch (err) {
+            return { version, error: err instanceof Error ? err.message : String(err) };
+          }
+        };
+        apiVersionProbe = await Promise.all([
+          rawFetch("2025-01"),
+          rawFetch("2025-10"),
+          rawFetch("2026-01"),
+          rawFetch("2026-10"),
+        ]);
+      } else {
+        apiVersionProbe = "no access token on fresh session";
+      }
     } catch (err) {
       reExchangeError =
         err instanceof Response
@@ -90,6 +125,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     freshSessionScope,
     attempt2_freshToken: attempt2,
     attempt2_freshToken_shop: attempt2Shop,
+    apiVersionProbe,
     reExchangeError,
   };
 
