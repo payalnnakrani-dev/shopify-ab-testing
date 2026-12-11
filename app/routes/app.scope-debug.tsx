@@ -45,6 +45,15 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     : "(SHOPIFY_API_KEY not set!)";
 
   const first = await authenticate.admin(request);
+
+  // Is the STORED token expiring (has an expiry + refresh token) or the old
+  // non-expiring kind? This is the crux of the migration.
+  const storedTokenShape = {
+    expires: (first.session as any).expires ?? null,
+    hasRefreshToken: Boolean((first.session as any).refreshToken),
+    refreshTokenExpires: (first.session as any).refreshTokenExpires ?? null,
+  };
+
   const attempt1 = await describe("themes#1 (stored token)", () =>
     first.admin.graphql(THEMES_Q),
   );
@@ -55,6 +64,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // or still fails (→ credentials / API-version / store-level problem).
   let purged = false;
   let freshSessionScope: string | null = null;
+  let freshTokenShape: unknown = null;
   let attempt2: unknown = null;
   let attempt2Shop: unknown = null;
   let reExchangeError: string | null = null;
@@ -71,6 +81,14 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     try {
       const second = await authenticate.admin(request);
       freshSessionScope = second.session.scope ?? null;
+      // CRUCIAL: did the fresh exchange (with expiring=1) actually return an
+      // EXPIRING token? If expires is null and there's no refresh token, Shopify
+      // ignored expiring=1 — which usually means `shopify app deploy` wasn't run.
+      freshTokenShape = {
+        expires: (second.session as any).expires ?? null,
+        hasRefreshToken: Boolean((second.session as any).refreshToken),
+        refreshTokenExpires: (second.session as any).refreshTokenExpires ?? null,
+      };
       attempt2 = await describe("themes#2 (fresh token)", () => second.admin.graphql(THEMES_Q));
       attempt2Shop = await describe("shop#2 (fresh token, no scope needed)", () =>
         second.admin.graphql(SHOP_Q),
@@ -119,10 +137,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     runningAsApiKey: apiKeyMasked,
     apiVersionInUse: (first.admin as any)?.graphql ? "see code: ApiVersion.January25 (2025-01)" : "?",
     storedSessionScope: first.session.scope ?? null,
+    storedTokenShape,
     codeExpectsRequiredScopes: REQUIRED_SCOPES,
     attempt1_storedToken: attempt1,
     purgedStaleSession: purged,
     freshSessionScope,
+    freshTokenShape,
     attempt2_freshToken: attempt2,
     attempt2_freshToken_shop: attempt2Shop,
     apiVersionProbe,
