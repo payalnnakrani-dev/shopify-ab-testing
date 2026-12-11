@@ -4882,78 +4882,97 @@ function VisualEditor({
             <Text as="p" variant="bodySm" fontWeight="semibold">
               Select a variant
             </Text>
-            <Popover
-              active={variantMenuOpen}
-              onClose={() => setVariantMenuOpen(false)}
-              fullWidth
-              activator={
-                <button
-                  type="button"
-                  onClick={() => setVariantMenuOpen((o) => !o)}
-                  style={{
-                    width: "100%",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: "7px 10px",
-                    border: "1px solid var(--p-color-border)",
-                    borderRadius: 8,
-                    background: "var(--p-color-bg-surface)",
-                    cursor: "pointer",
-                  }}
-                >
-                  <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                    <Dot color={activeColor} />
-                    <Text as="span" variant="bodyMd" truncate>
-                      {activeGroup?.name}
-                    </Text>
-                    {isControlActive ? <Badge>View only</Badge> : null}
-                  </span>
-                  <Icon source={ChevronDownIcon} tone="subdued" />
-                </button>
-              }
-            >
-              <div style={{ padding: 4, minWidth: 220 }}>
-                {groups.map((g, i) => {
-                  const color = GROUP_COLORS[i % GROUP_COLORS.length];
-                  const selected = g.key === activeGroupKey;
-                  return (
-                    <button
-                      key={g.key}
-                      type="button"
-                      onClick={() => {
-                        setActiveGroupKey(g.key);
-                        setVariantMenuOpen(false);
-                      }}
-                      style={{
-                        width: "100%",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        padding: "8px 10px",
-                        border: "none",
-                        borderRadius: 6,
-                        background: selected
-                          ? "var(--p-color-bg-surface-selected)"
-                          : "transparent",
-                        cursor: "pointer",
-                        textAlign: "left",
-                      }}
-                    >
-                      <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                        <Dot color={color} />
-                        <Text as="span" variant="bodyMd" truncate>
-                          {g.name}
-                        </Text>
-                      </span>
-                      {g.isControl ? <Badge>View only</Badge> : null}
-                    </button>
-                  );
-                })}
-              </div>
-            </Popover>
+            {/* Inline dropdown (not Polaris Popover): the editor overlay sits at
+                z-index 500, above Polaris' popover portal, so a Popover would open
+                behind it. This renders in-place with a higher local z-index. */}
+            <div style={{ position: "relative" }}>
+              <button
+                type="button"
+                onClick={() => setVariantMenuOpen((o) => !o)}
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  padding: "7px 10px",
+                  border: "1px solid var(--p-color-border)",
+                  borderRadius: 8,
+                  background: "var(--p-color-bg-surface)",
+                  cursor: "pointer",
+                }}
+              >
+                <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <Dot color={activeColor} />
+                  <Text as="span" variant="bodyMd" truncate>
+                    {activeGroup?.name}
+                  </Text>
+                  {isControlActive ? <Badge>View only</Badge> : null}
+                </span>
+                <Icon source={ChevronDownIcon} tone="subdued" />
+              </button>
+              {variantMenuOpen ? (
+                <>
+                  <div
+                    onClick={() => setVariantMenuOpen(false)}
+                    style={{ position: "fixed", inset: 0, zIndex: 40 }}
+                  />
+                  <div
+                    role="listbox"
+                    style={{
+                      position: "absolute",
+                      top: "calc(100% + 4px)",
+                      left: 0,
+                      right: 0,
+                      zIndex: 50,
+                      background: "white",
+                      border: "1px solid var(--p-color-border)",
+                      borderRadius: 8,
+                      boxShadow: "0 4px 16px rgba(0,0,0,0.14)",
+                      padding: 4,
+                    }}
+                  >
+                    {groups.map((g, i) => {
+                      const color = GROUP_COLORS[i % GROUP_COLORS.length];
+                      const selected = g.key === activeGroupKey;
+                      return (
+                        <button
+                          key={g.key}
+                          type="button"
+                          onClick={() => {
+                            setActiveGroupKey(g.key);
+                            setVariantMenuOpen(false);
+                          }}
+                          style={{
+                            width: "100%",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            padding: "8px 10px",
+                            border: "none",
+                            borderRadius: 6,
+                            background: selected
+                              ? "var(--p-color-bg-surface-selected)"
+                              : "transparent",
+                            cursor: "pointer",
+                            textAlign: "left",
+                          }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                            <Dot color={color} />
+                            <Text as="span" variant="bodyMd" truncate>
+                              {g.name}
+                            </Text>
+                          </span>
+                          {g.isControl ? <Badge>View only</Badge> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : null}
+            </div>
           </BlockStack>
 
           <div style={{ borderTop: "1px solid var(--p-color-border)" }} />
