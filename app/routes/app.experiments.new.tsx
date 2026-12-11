@@ -4747,15 +4747,39 @@ function VisualEditor({
   // When mode flips in the parent, tell the iframe so it can toggle its
   // inspector overlay without reloading.
   useEffect(() => {
-    try {
-      iframeRef.current?.contentWindow?.postMessage(
-        { source: "convertlab-admin", type: "set_mode", mode },
-        "*",
-      );
-    } catch {
-      /* iframe may be cross-origin, postMessage still works */
-    }
+    postToIframe({ type: "set_mode", mode });
   }, [mode]);
+
+  // Live preview: as the merchant types/toggles in the edit panel, apply the
+  // in-progress change to the iframe immediately (before Save), but only once
+  // they've actually changed something — so merely selecting an element doesn't
+  // mutate it. Discard/reload restores the original.
+  useEffect(() => {
+    if (!selectedEl) return;
+    const changed =
+      hideElement ||
+      (editTab === "text" && editText !== selectedEl.originalText) ||
+      (editTab === "html" && editHtml !== selectedEl.originalHtml);
+    if (!changed) return;
+    postToIframe({
+      type: "apply_edit",
+      edit: {
+        selector: selectedEl.selector,
+        mode: editTab,
+        hide: hideElement,
+        ...(editTab === "html" ? { html: editHtml } : { text: editText }),
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedEl, editTab, editText, editHtml, hideElement]);
+
+  function reloadPreview() {
+    const el = iframeRef.current;
+    if (el) {
+      // eslint-disable-next-line no-self-assign
+      el.src = el.src;
+    }
+  }
 
   return (
     <div
@@ -4880,6 +4904,8 @@ function VisualEditor({
                   setEditHtml("");
                   setHideElement(false);
                   setElementLabel("");
+                  // Revert the un-saved live change (saved edits replay on load).
+                  reloadPreview();
                 }}
                 onSave={() => {
                   if (!selectedEl) return;
@@ -4980,10 +5006,7 @@ function VisualEditor({
                         onClick={() => {
                           onRemoveEdit(activeGroupKey, e.selector);
                           // Reload the preview so the removed edit is undone.
-                          if (iframeRef.current) {
-                            // eslint-disable-next-line no-self-assign
-                            iframeRef.current.src = iframeRef.current.src;
-                          }
+                          reloadPreview();
                         }}
                       />
                     </div>

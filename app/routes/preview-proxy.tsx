@@ -122,6 +122,7 @@ const INSPECTOR_SCRIPT = `
     try { nodes = document.querySelectorAll(ed.selector); } catch(_e){ return; }
     Array.prototype.forEach.call(nodes, function(el){
       if (ed.hide) { el.style.setProperty("display", "none", "important"); return; }
+      el.style.removeProperty("display"); // un-hide if it was hidden
       if (ed.html != null && ed.mode === "html") {
         try { el.outerHTML = ed.html; } catch(_e){}
       } else if (ed.text != null) {
