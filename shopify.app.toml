@@ -8,6 +8,16 @@ embedded = true
 [build]
 automatically_update_urls_on_dev = true
 
+# Origins the theme app extension (convertlab-theme) calls from the storefront.
+# Required because the extension runs code in the merchant's online store
+# (see extensions/convertlab-theme/blocks/convertlab.liquid — it POSTs
+# visitor events and fetches variant assignments from the app server).
+# If the deployed app URL changes, add the new host here too.
+[network_access]
+allowed_sources = [
+  "https://shopify-ab-testing-production.up.railway.app",
+]
+
 [webhooks]
 api_version = "2026-10"
 
