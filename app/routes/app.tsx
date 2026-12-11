@@ -9,6 +9,7 @@ import {
 import { boundary } from "@shopify/shopify-app-remix/server";
 import { AppProvider } from "@shopify/shopify-app-remix/react";
 import { NavMenu } from "@shopify/app-bridge-react";
+import { Text } from "@shopify/polaris";
 import polarisStyles from "@shopify/polaris/build/esm/styles.css?url";
 
 import { authenticate } from "../shopify.server";
@@ -53,7 +54,21 @@ export default function App() {
         <Link to="/app/settings">Settings</Link>
       </NavMenu>
       <Outlet />
+      <AppVersionFooter />
     </AppProvider>
+  );
+}
+
+// Shown at the bottom of every /app/* page. The git SHA makes the currently
+// deployed build identifiable at a glance.
+function AppVersionFooter() {
+  return (
+    <div style={{ textAlign: "center", padding: "24px 16px 32px" }}>
+      <Text as="p" variant="bodyXs" tone="subdued">
+        © {new Date().getFullYear()} ConvertLab · v{__APP_VERSION__} · build{" "}
+        {__GIT_SHA__}
+      </Text>
+    </div>
   );
 }
 
