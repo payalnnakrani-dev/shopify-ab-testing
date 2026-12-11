@@ -35,11 +35,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     ensuredShops.add(session.shop);
   }
 
-  return { apiKey: process.env.SHOPIFY_API_KEY || "", shop: session.shop };
+  return {
+    apiKey: process.env.SHOPIFY_API_KEY || "",
+    shop: session.shop,
+    // Partner Dashboard app version label (e.g. "convertlab-20"). Not exposed
+    // by the Admin API, so it's read from an env var you set on Railway to match
+    // the version you released with `shopify app deploy`. Null if unset.
+    appRelease: process.env.SHOPIFY_APP_RELEASE || null,
+  };
 };
 
 export default function App() {
-  const { apiKey } = useLoaderData<typeof loader>();
+  const { apiKey, appRelease } = useLoaderData<typeof loader>();
 
   return (
     <AppProvider isEmbeddedApp apiKey={apiKey}>
@@ -54,19 +61,22 @@ export default function App() {
         <Link to="/app/settings">Settings</Link>
       </NavMenu>
       <Outlet />
-      <AppVersionFooter />
+      <AppVersionFooter appRelease={appRelease} />
     </AppProvider>
   );
 }
 
-// Shown at the bottom of every /app/* page. The git SHA makes the currently
-// deployed build identifiable at a glance.
-function AppVersionFooter() {
+// Shown at the bottom of every /app/* page.
+//  - appRelease: the Shopify Partner version label (e.g. "convertlab-20"), from
+//    the SHOPIFY_APP_RELEASE env var — tracks `shopify app deploy` releases.
+//  - __GIT_SHA__: the git commit Railway built — tracks code deploys.
+// Both together tell you exactly what's live.
+function AppVersionFooter({ appRelease }: { appRelease: string | null }) {
   return (
     <div style={{ textAlign: "center", padding: "24px 16px 32px" }}>
       <Text as="p" variant="bodyXs" tone="subdued">
-        © {new Date().getFullYear()} ConvertLab · v{__APP_VERSION__} · build{" "}
-        {__GIT_SHA__}
+        © {new Date().getFullYear()} ConvertLab · v{__APP_VERSION__}
+        {appRelease ? ` · ${appRelease}` : ""} · build {__GIT_SHA__}
       </Text>
     </div>
   );
