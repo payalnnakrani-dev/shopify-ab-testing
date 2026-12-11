@@ -38,7 +38,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAppBridge } from "@shopify/app-bridge-react";
-import { authenticate } from "../shopify.server";
+import { authenticate, ensureScopes } from "../shopify.server";
 import prisma from "../db.server";
 import {
   ExperimentTypePicker,
@@ -422,7 +422,29 @@ const EMPTY_BULK = {
 };
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
+  const { admin, session, scopes } = await authenticate.admin(request);
+
+  // If the merchant installed before these scopes were added to the TOML, their
+  // stored access token doesn't have them and the Admin API returns 403 for the
+  // themes / shipping / content queries below. ensureScopes checks the stored
+  // session scope and, if any are missing, redirects the embedded app to the
+  // Shopify grant page via App Bridge. Throws a Response — Remix will follow it.
+  try {
+    await ensureScopes(session, scopes, [
+      "read_themes",
+      "read_content",
+      "read_shipping",
+    ]);
+  } catch (err) {
+    // A thrown Response means "redirect to grant page" — let Remix handle it.
+    if (err instanceof Response) throw err;
+    // Any other failure (e.g. Shopify unreachable during the scope check) is
+    // non-fatal: fall through and let the themes query surface the real error.
+    console.warn("[app.experiments.new] ensureScopes failed", {
+      shop: session.shop,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   // Everything below is best-effort. The Shopify Admin iframe renders a bare
   // "403" page if any throw escapes this loader (shopify-app-remix turns an
@@ -4018,9 +4040,12 @@ function ThemeChooserModal({
                   Couldn&apos;t load themes from Shopify.
                 </Text>
                 <Text as="p" variant="bodySm" tone="subdued">
-                  This usually means the app was reinstalled and the token
-                  doesn&apos;t yet have the <code>read_themes</code> permission,
-                  or Shopify briefly declined the request. Try reloading.
+                  This usually means the merchant installed the app before the
+                  <code> read_themes</code> scope was added. Reloading should
+                  redirect to Shopify&apos;s permission prompt — if it
+                  doesn&apos;t, redeploy the app config
+                  (<code>shopify app deploy</code>) so the Partner Dashboard
+                  advertises the new scope, then reinstall.
                 </Text>
                 {themesDiagnostic ? (
                   <div
@@ -4042,12 +4067,21 @@ function ThemeChooserModal({
                     {themesDiagnostic}
                   </div>
                 ) : null}
-                <Button
-                  onClick={() => revalidator.revalidate()}
-                  loading={revalidator.state === "loading"}
-                >
-                  Reload themes
-                </Button>
+                <InlineStack gap="200">
+                  <Button
+                    onClick={() => revalidator.revalidate()}
+                    loading={revalidator.state === "loading"}
+                  >
+                    Reload themes
+                  </Button>
+                  <Button
+                    variant="primary"
+                    url="/app/reauth"
+                    target="_top"
+                  >
+                    Grant read_themes permission
+                  </Button>
+                </InlineStack>
               </div>
             ) : filtered.length === 0 ? (
               <div

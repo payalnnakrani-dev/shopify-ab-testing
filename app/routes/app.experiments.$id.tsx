@@ -14,13 +14,24 @@ import {
 } from "@shopify/polaris";
 import { ClipboardIcon, ExternalIcon } from "@shopify/polaris-icons";
 import { useMemo, useState } from "react";
-import { authenticate } from "../shopify.server";
+import { authenticate, ensureScopes } from "../shopify.server";
 import prisma from "../db.server";
 import { computeExperimentResults } from "../lib/experiment.server";
 import { cached, invalidate } from "../lib/server-cache";
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
+  const { admin, session, scopes } = await authenticate.admin(request);
+  // See ensureScopes in shopify.server.ts — redirects the merchant through
+  // Shopify's grant flow if their stored token predates read_themes.
+  try {
+    await ensureScopes(session, scopes, ["read_themes"]);
+  } catch (err) {
+    if (err instanceof Response) throw err;
+    console.warn("[app.experiments.$id] ensureScopes failed", {
+      shop: session.shop,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
   const id = params.id!;
   const experiment = await prisma.experiment.findFirst({
     where: { id, shopDomain: session.shop },

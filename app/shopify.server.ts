@@ -51,3 +51,59 @@ export const unauthenticated = shopify.unauthenticated;
 export const login = shopify.login;
 export const registerWebhooks = shopify.registerWebhooks;
 export const sessionStorage = shopify.sessionStorage;
+
+// Scopes required by the app. Kept separate from APP_SCOPES so loaders can
+// opt into a subset (e.g. the themes page only needs read_themes) without
+// forcing every page to re-prompt for every scope.
+export const REQUIRED_SCOPES = APP_SCOPES;
+
+/**
+ * Guarantees the current merchant session has the given scopes granted.
+ *
+ * Why this exists: shopify-app-remix's token-exchange strategy skips re-exchange
+ * whenever a stored session is unexpired (session.isActive(undefined)). If scopes
+ * were added to shopify.app.toml AFTER the merchant installed, their stored
+ * access token still has the old scope set — subsequent Admin API calls return
+ * 403 for the new scopes (read_themes etc.).
+ *
+ * The fast path is a string compare against session.scope. Only when a scope
+ * looks missing do we hit Shopify to confirm (scopes.request internally runs a
+ * GraphQL query against app.installation.accessScopes; if actually granted it
+ * returns silently and we update session.scope so we don't recheck next time;
+ * if truly missing it throws a Response that redirects to the install/grant
+ * page via App Bridge).
+ */
+export async function ensureScopes(
+  session: { id: string; scope?: string | null },
+  scopesApi: { request: (s: string[]) => Promise<void> },
+  required: string[],
+): Promise<void> {
+  const granted = new Set(
+    (session.scope ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const missing = required.filter((s) => !granted.has(s));
+  if (missing.length === 0) return;
+
+  // Throws a redirect Response if any `missing` scope isn't actually granted.
+  // If Shopify says they ARE granted (our session.scope was stale), returns
+  // without throwing — refresh session.scope in the DB so we skip this check
+  // on the next request.
+  await scopesApi.request(missing);
+
+  try {
+    const refreshed = Array.from(new Set([...granted, ...missing])).join(",");
+    await prisma.session.update({
+      where: { id: session.id },
+      data: { scope: refreshed },
+    });
+  } catch (err) {
+    // Non-fatal — worst case we re-run the scope check next request.
+    console.warn("[ensureScopes] failed to refresh session.scope", {
+      shop: (session as any).shop,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
