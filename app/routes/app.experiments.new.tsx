@@ -918,6 +918,20 @@ function Builder({
 
   // Visual editor overlay
   const [visualEditorGroup, setVisualEditorGroup] = useState<string | null>(null);
+  // Open the editor AND request full screen from inside this click (a genuine
+  // user gesture, which the browser requires for the Fullscreen API). The editor
+  // element isn't mounted yet, so we fullscreen the whole page; the editor
+  // overlay (position:fixed inset:0) then fills it.
+  const openVisualEditor = (groupKey: string) => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    } catch {
+      /* fullscreen blocked by host — the in-editor button still works */
+    }
+    setVisualEditorGroup(groupKey);
+  };
   // Element edits captured in the Visual Editor, keyed by variant (group) key.
   // Serialized into testTypeConfigs.visual_editor.byGroup on submit.
   const [visualEdits, setVisualEdits] = useState<Record<string, VisualEdit[]>>({});
@@ -1109,7 +1123,7 @@ function Builder({
                 setDraftThemeId(configs[card.id]?.byGroup?.[groupKey]?.themeId ?? "");
                 setThemeModalFor(`${card.id}::${groupKey}`);
               }}
-              onOpenVisualEditor={(groupKey) => setVisualEditorGroup(groupKey)}
+              onOpenVisualEditor={openVisualEditor}
               storefrontPaths={storefrontPaths}
               storefrontUrl={storefrontUrl}
               pricingProducts={pricingProducts}
@@ -4646,8 +4660,9 @@ function VisualEditor({
   const editorRootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     function onFsChange() {
-      setIsFullscreen(document.fullscreenElement === editorRootRef.current);
+      setIsFullscreen(!!document.fullscreenElement);
     }
+    onFsChange();
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
@@ -4655,20 +4670,19 @@ function VisualEditor({
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
-      } else if (editorRootRef.current?.requestFullscreen) {
-        await editorRootRef.current.requestFullscreen();
+      } else if (document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
       }
     } catch {
       /* fullscreen may be blocked by the host; ignore */
     }
   }
-  // Open in full screen automatically. The editor is opened by a click, so the
-  // browser's transient activation is still valid when this runs on mount.
+  // Backup: if the open-click didn't already enter full screen, try once on
+  // mount (still within the click's activation window in most browsers).
   useEffect(() => {
-    const el = editorRootRef.current;
-    if (el?.requestFullscreen && !document.fullscreenElement) {
-      el.requestFullscreen().catch(() => {
-        /* blocked (no user gesture / not permitted) — the button still works */
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {
+        /* blocked — the Full screen button still works */
       });
     }
   }, []);
