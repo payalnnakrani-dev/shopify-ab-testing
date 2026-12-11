@@ -77,12 +77,36 @@ const INSPECTOR_SCRIPT = `
     }
     return parts.join(" > ");
   }
+  // Floating "Click to edit" hint that follows the hovered element.
+  var tip = null;
+  function ensureTip(){
+    if (tip) return tip;
+    tip = document.createElement("div");
+    tip.setAttribute("data-cl-tip", "1");
+    tip.style.cssText = "position:fixed;z-index:2147483647;background:#111827;color:#fff;" +
+      "font:600 11px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;padding:3px 8px;border-radius:6px;" +
+      "pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,0.25);white-space:nowrap;display:none;";
+    tip.textContent = "\\u270F\\uFE0F Click to edit";
+    (document.body || document.documentElement).appendChild(tip);
+    return tip;
+  }
+  function showTip(el){
+    var tp = ensureTip();
+    var r = el.getBoundingClientRect();
+    tp.style.display = "block";
+    var top = r.top - 24;
+    if (top < 2) top = (r.top + 4);
+    tp.style.top = top + "px";
+    tp.style.left = Math.max(2, r.left) + "px";
+  }
+  function hideTip(){ if (tip) tip.style.display = "none"; }
   function clearHover(){
     if (hovered && hovered !== selected) {
       hovered.style.cssText = hovered.getAttribute("data-cl-prev-style") || "";
       hovered.removeAttribute("data-cl-prev-style");
     }
     hovered = null;
+    hideTip();
   }
   function onOver(e){
     if (currentMode !== "select") return;
@@ -92,6 +116,7 @@ const INSPECTOR_SCRIPT = `
     hovered = t;
     t.setAttribute("data-cl-prev-style", t.getAttribute("style") || "");
     t.style.cssText = (t.getAttribute("style") || "") + ";" + HIGHLIGHT_STYLE;
+    showTip(t);
   }
   function onOut(e){ if (currentMode === "select" && e.target === hovered) clearHover(); }
   function onClick(e){
