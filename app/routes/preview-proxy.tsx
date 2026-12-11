@@ -100,29 +100,51 @@ const INSPECTOR_SCRIPT = `
     tp.style.left = Math.max(2, r.left) + "px";
   }
   function hideTip(){ if (tip) tip.style.display = "none"; }
+  var hoveredSrc = null; // the actual event target (may be an overlay above the hovered element)
   function clearHover(){
     if (hovered && hovered !== selected) {
       hovered.style.cssText = hovered.getAttribute("data-cl-prev-style") || "";
       hovered.removeAttribute("data-cl-prev-style");
     }
     hovered = null;
+    hoveredSrc = null;
     hideTip();
   }
   function onOver(e){
     if (currentMode !== "select") return;
-    var t = e.target;
-    if (!t || t === selected) return;
+    var t = pickTarget(e);
+    if (!t || t === selected || t === hovered) return;
     clearHover();
     hovered = t;
+    hoveredSrc = e.target;
     t.setAttribute("data-cl-prev-style", t.getAttribute("style") || "");
     t.style.cssText = (t.getAttribute("style") || "") + ";" + HIGHLIGHT_STYLE;
     showTip(t);
   }
-  function onOut(e){ if (currentMode === "select" && e.target === hovered) clearHover(); }
+  function onOut(e){ if (currentMode === "select" && e.target === hoveredSrc) clearHover(); }
+  // The topmost element under the cursor can be an empty overlay (common on hero
+  // banners). If it has no text, look through the stack at that point for the
+  // first element that actually carries text, so edits target the real content.
+  function pickTarget(e){
+    var t = e.target;
+    if (!t) return t;
+    if ((t.textContent || "").trim()) return t;
+    try {
+      var stack = document.elementsFromPoint(e.clientX, e.clientY);
+      for (var i = 0; i < stack.length; i++) {
+        var el = stack[i];
+        if (el === t) continue;
+        if (el.getAttribute && el.getAttribute("data-cl-tip")) continue;
+        if (el === document.documentElement || el === document.body) continue;
+        if ((el.textContent || "").trim()) return el;
+      }
+    } catch(_e){}
+    return t;
+  }
   function onClick(e){
     if (currentMode !== "select") return;
     e.preventDefault(); e.stopPropagation();
-    var t = e.target;
+    var t = pickTarget(e);
     if (selected && selected !== t) {
       selected.style.cssText = selected.getAttribute("data-cl-prev-style") || "";
       selected.removeAttribute("data-cl-prev-style");
