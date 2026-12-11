@@ -4662,6 +4662,16 @@ function VisualEditor({
       /* fullscreen may be blocked by the host; ignore */
     }
   }
+  // Open in full screen automatically. The editor is opened by a click, so the
+  // browser's transient activation is still valid when this runs on mount.
+  useEffect(() => {
+    const el = editorRootRef.current;
+    if (el?.requestFullscreen && !document.fullscreenElement) {
+      el.requestFullscreen().catch(() => {
+        /* blocked (no user gesture / not permitted) — the button still works */
+      });
+    }
+  }, []);
   // Control is the unchanged baseline: it's view-only, never edited.
   const controlKey = groups.find((g) => g.isControl)?.key;
   const isControlActive = activeGroupKey === controlKey;
