@@ -4766,6 +4766,9 @@ function VisualEditor({
       if (!d || typeof d !== "object") return;
       if (d.source !== "convertlab-editor") return;
       if (d.type === "ready") {
+        // Re-sync mode first (the new iframe loads in whatever mode the URL
+        // carried), then replay this variant's saved edits.
+        postToIframe({ type: "set_mode", mode: modeRef.current });
         replayEdits();
       } else if (d.type === "element_selected") {
         if (controlActiveRef.current) return; // control is view-only
