@@ -1,44 +1,85 @@
 import type { LoaderFunctionArgs } from "@remix-run/node";
 import { authenticate, REQUIRED_SCOPES } from "../shopify.server";
 
-// Diagnostic: visit /app/scope-debug in the embedded app to see exactly what
-// Shopify reports about this install's scopes. Compares three things:
-//   - session.scope      : what our stored token thinks it has
-//   - scopes.query()     : what Shopify's installation actually has (granted),
-//                          what the app config declares (required/optional)
-//   - REQUIRED_SCOPES    : what the app code expects
-// If `granted` is missing read_themes, the merchant has NOT consented — a
-// reinstall / grant flow is needed. If `required` is missing read_themes, the
-// Partner Dashboard config is stale — `shopify app deploy` has not landed.
-export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session, scopes } = await authenticate.admin(request);
-
-  let queried: unknown = null;
-  let queryError: string | null = null;
+// Serialize whatever admin.graphql threw/returned into something readable.
+async function describe(label: string, run: () => Promise<Response>) {
   try {
-    queried = await scopes.query();
+    const res = await run();
+    let json: unknown = null;
+    let text: string | null = null;
+    try {
+      // clone so we can fall back to text if json parse fails
+      json = await res.clone().json();
+    } catch {
+      try {
+        text = await res.text();
+      } catch {
+        text = "(could not read body)";
+      }
+    }
+    return { label, ok: res.ok, status: res.status, json, text };
   } catch (err) {
-    queryError = err instanceof Error ? err.message : String(err);
+    if (err instanceof Response) {
+      let body: string | null = null;
+      try {
+        body = await err.clone().text();
+      } catch {
+        body = "(could not read thrown-response body)";
+      }
+      return {
+        label,
+        threw: "Response",
+        status: err.status,
+        statusText: err.statusText,
+        reauthHeader:
+          err.headers.get("X-Shopify-API-Request-Failure-Reauthorize-Url") ??
+          err.headers.get("x-shopify-api-request-failure-reauthorize-url"),
+        body,
+      };
+    }
+    return {
+      label,
+      threw: "Error",
+      message: err instanceof Error ? err.message : String(err),
+    };
   }
+}
 
-  // Masked so we can confirm WHICH app Railway is authenticating as without
-  // exposing the full key. Must match the client_id in shopify.app.toml
-  // (d40e82a3d2b20924e29e8a79c67ab363) — if it starts with anything else,
-  // Railway is running as a different app than the one `shopify app deploy`
-  // updated, so installs never pick up the newly-declared scopes.
+export const loader = async ({ request }: LoaderFunctionArgs) => {
+  const { admin, session } = await authenticate.admin(request);
+
   const rawApiKey = process.env.SHOPIFY_API_KEY ?? "";
   const apiKeyMasked = rawApiKey
     ? `${rawApiKey.slice(0, 6)}…${rawApiKey.slice(-4)} (len ${rawApiKey.length})`
     : "(SHOPIFY_API_KEY not set!)";
 
+  // Run the actual themes query the same way the experiments loader does,
+  // bypassing all caching and the ensureScopes helper, so we see the raw
+  // result for the current token.
+  const themesResult = await describe("themes(first:5)", () =>
+    admin.graphql(`#graphql
+      query DebugThemes {
+        themes(first: 5) { nodes { id name role } }
+      }`),
+  );
+
+  // A control query that needs no special scope — if this ALSO fails the
+  // token itself is bad, not the scope.
+  const shopResult = await describe("shop.name", () =>
+    admin.graphql(`#graphql
+      query DebugShop { shop { name myshopifyDomain } }`),
+  );
+
   const body = {
     shop: session.shop,
     runningAsApiKey: apiKeyMasked,
-    expectedApiKeyPrefix: "d40e82…c363",
+    expectedApiKeyEndsWith: "b363",
     sessionScope: session.scope ?? null,
+    sessionHasAccessToken: Boolean((session as any).accessToken),
+    isOnlineToken: Boolean((session as any).isOnline),
     codeExpectsRequiredScopes: REQUIRED_SCOPES,
-    shopifyReports: queried,
-    shopifyQueryError: queryError,
+    themesQuery: themesResult,
+    shopQuery: shopResult,
   };
 
   return new Response(JSON.stringify(body, null, 2), {
