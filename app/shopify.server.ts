@@ -74,7 +74,7 @@ export const REQUIRED_SCOPES = APP_SCOPES;
  * page via App Bridge).
  */
 export async function ensureScopes(
-  session: { id: string; scope?: string | null },
+  session: { id: string; shop?: string; scope?: string | null },
   scopesApi: { request: (s: string[]) => Promise<void> },
   required: string[],
 ): Promise<void> {
@@ -87,23 +87,35 @@ export async function ensureScopes(
   const missing = required.filter((s) => !granted.has(s));
   if (missing.length === 0) return;
 
-  // Throws a redirect Response if any `missing` scope isn't actually granted.
-  // If Shopify says they ARE granted (our session.scope was stale), returns
-  // without throwing — refresh session.scope in the DB so we skip this check
-  // on the next request.
-  await scopesApi.request(missing);
+  console.warn("[ensureScopes] session missing scopes", {
+    shop: session.shop,
+    missing,
+    had: Array.from(granted),
+  });
 
+  // Belt-and-braces: wipe the stale session BEFORE asking Shopify. That way,
+  // even if the scopes.request redirect is dropped (e.g. App Bridge doesn't
+  // catch the header on a direct document load), the next request to this app
+  // has no session, so shopify-app-remix's token-exchange strategy runs fresh
+  // and the new access token picks up whatever scopes are in the Partner
+  // Dashboard right now (which includes read_themes after `shopify app deploy`).
   try {
-    const refreshed = Array.from(new Set([...granted, ...missing])).join(",");
-    await prisma.session.update({
-      where: { id: session.id },
-      data: { scope: refreshed },
+    await prisma.session.delete({ where: { id: session.id } });
+    console.warn("[ensureScopes] deleted stale session to force re-exchange", {
+      shop: session.shop,
+      sessionId: session.id,
     });
   } catch (err) {
-    // Non-fatal — worst case we re-run the scope check next request.
-    console.warn("[ensureScopes] failed to refresh session.scope", {
-      shop: (session as any).shop,
+    console.warn("[ensureScopes] could not delete stale session", {
+      shop: session.shop,
       error: err instanceof Error ? err.message : String(err),
     });
   }
+
+  // Throws a redirect Response (401 with App Bridge reauth header) if any
+  // missing scope isn't actually granted at the Shopify installation. If
+  // Shopify says they ARE granted (session.scope was just stale), returns
+  // without throwing — but we already deleted the session above, so the
+  // next request gets a fresh token with current scopes anyway.
+  await scopesApi.request(missing);
 }
