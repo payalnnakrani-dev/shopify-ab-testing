@@ -158,7 +158,8 @@ const INSPECTOR_SCRIPT = `
         source: "convertlab-editor",
         type: "element_selected",
         selector: cssSelectorFor(t),
-        text: t.textContent || "",
+        // Collapse the HTML's indentation/newlines so the edit box shows clean text.
+        text: (t.textContent || "").replace(/\\s+/g, " ").trim(),
         html: t.outerHTML || "",
       }, "*");
     } catch(_e) {}
