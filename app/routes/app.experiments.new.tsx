@@ -4638,6 +4638,29 @@ function VisualEditor({
   );
   const [frameLoading, setFrameLoading] = useState(true);
   const [variantMenuOpen, setVariantMenuOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  // Full-screen toggle: expands the editor to cover the whole window (hiding the
+  // Shopify admin chrome). Uses the browser Fullscreen API on the editor root;
+  // Shopify grants fullscreen permission to embedded app iframes.
+  const editorRootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    function onFsChange() {
+      setIsFullscreen(document.fullscreenElement === editorRootRef.current);
+    }
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (editorRootRef.current?.requestFullscreen) {
+        await editorRootRef.current.requestFullscreen();
+      }
+    } catch {
+      /* fullscreen may be blocked by the host; ignore */
+    }
+  }
   // Control is the unchanged baseline: it's view-only, never edited.
   const controlKey = groups.find((g) => g.isControl)?.key;
   const isControlActive = activeGroupKey === controlKey;
@@ -4800,10 +4823,11 @@ function VisualEditor({
 
   return (
     <div
+      ref={editorRootRef}
       style={{
         position: "fixed",
         inset: 0,
-        background: "rgba(10,10,10,0.55)",
+        background: isFullscreen ? "white" : "rgba(10,10,10,0.55)",
         zIndex: 500,
         display: "flex",
         flexDirection: "column",
@@ -4844,24 +4868,48 @@ function VisualEditor({
             {testName}
           </Text>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close visual editor"
-          style={{
-            background: "none",
-            border: "1px solid var(--p-color-border)",
-            width: 28,
-            height: 28,
-            borderRadius: 999,
-            cursor: "pointer",
-            fontSize: 15,
-            lineHeight: 1,
-            color: "var(--p-color-text)",
-          }}
-        >
-          ×
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            style={{
+              background: "none",
+              border: "1px solid var(--p-color-border)",
+              height: 28,
+              padding: "0 12px",
+              borderRadius: 999,
+              cursor: "pointer",
+              fontSize: 13,
+              fontWeight: 500,
+              lineHeight: 1,
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              color: "var(--p-color-text)",
+            }}
+          >
+            <span aria-hidden>{isFullscreen ? "🡼" : "⛶"}</span>
+            {isFullscreen ? "Exit full screen" : "Full screen"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close visual editor"
+            style={{
+              background: "none",
+              border: "1px solid var(--p-color-border)",
+              width: 28,
+              height: 28,
+              borderRadius: 999,
+              cursor: "pointer",
+              fontSize: 15,
+              lineHeight: 1,
+              color: "var(--p-color-text)",
+            }}
+          >
+            ×
+          </button>
+        </div>
       </div>
 
       <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
