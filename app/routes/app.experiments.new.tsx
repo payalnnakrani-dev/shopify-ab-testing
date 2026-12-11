@@ -430,7 +430,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // session scope and, if any are missing, redirects the embedded app to the
   // Shopify grant page via App Bridge. Throws a Response — Remix will follow it.
   try {
-    await ensureScopes(session, scopes, [
+    await ensureScopes(request, session, scopes, [
       "read_themes",
       "read_content",
       "read_shipping",

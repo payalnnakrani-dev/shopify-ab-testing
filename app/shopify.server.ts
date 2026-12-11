@@ -1,4 +1,5 @@
 import "@shopify/shopify-app-remix/adapters/node";
+import { redirect } from "@remix-run/node";
 import {
   ApiVersion,
   AppDistribution,
@@ -74,6 +75,7 @@ export const REQUIRED_SCOPES = APP_SCOPES;
  * page via App Bridge).
  */
 export async function ensureScopes(
+  request: Request,
   session: { id: string; shop?: string; scope?: string | null },
   scopesApi: { request: (s: string[]) => Promise<void> },
   required: string[],
@@ -87,24 +89,33 @@ export async function ensureScopes(
   const missing = required.filter((s) => !granted.has(s));
   if (missing.length === 0) return;
 
+  // Loop guard: after we redirect once, the retried request carries this flag.
+  // If the fresh token exchange still couldn't give us the scopes, the Partner
+  // Dashboard genuinely doesn't have them — stop looping and let the caller's
+  // own error path render so the user sees the diagnostic.
+  const url = new URL(request.url);
+  if (url.searchParams.get("__cl_scope_retry") === "1") {
+    console.warn("[ensureScopes] scopes still missing after retry — giving up", {
+      shop: session.shop,
+      missing,
+      had: Array.from(granted),
+    });
+    return;
+  }
+
   console.warn("[ensureScopes] session missing scopes", {
     shop: session.shop,
     missing,
     had: Array.from(granted),
   });
 
-  // Belt-and-braces: wipe the stale session BEFORE asking Shopify. That way,
-  // even if the scopes.request redirect is dropped (e.g. App Bridge doesn't
-  // catch the header on a direct document load), the next request to this app
-  // has no session, so shopify-app-remix's token-exchange strategy runs fresh
-  // and the new access token picks up whatever scopes are in the Partner
-  // Dashboard right now (which includes read_themes after `shopify app deploy`).
+  // Wipe the stale session so the next request to authenticate.admin() has
+  // nothing to resume, which forces shopify-app-remix's token-exchange strategy
+  // to mint a fresh access token. The new token carries whatever scopes are in
+  // the Partner Dashboard right now (including read_themes after `shopify app
+  // deploy`).
   try {
     await prisma.session.delete({ where: { id: session.id } });
-    console.warn("[ensureScopes] deleted stale session to force re-exchange", {
-      shop: session.shop,
-      sessionId: session.id,
-    });
   } catch (err) {
     console.warn("[ensureScopes] could not delete stale session", {
       shop: session.shop,
@@ -112,10 +123,18 @@ export async function ensureScopes(
     });
   }
 
-  // Throws a redirect Response (401 with App Bridge reauth header) if any
-  // missing scope isn't actually granted at the Shopify installation. If
-  // Shopify says they ARE granted (session.scope was just stale), returns
-  // without throwing — but we already deleted the session above, so the
-  // next request gets a fresh token with current scopes anyway.
+  // Ask Shopify to grant the scopes. If they aren't granted at the installation
+  // yet, this throws a 401 Response with the App Bridge reauth header, which
+  // Remix will surface via the parent app's ErrorBoundary / boundary.error —
+  // App Bridge then performs a top-level redirect to Shopify's grant page.
   await scopesApi.request(missing);
+
+  // If we reach here, scopes.request returned silently — Shopify says the
+  // installation DOES have the scopes, and our session.scope was just out of
+  // date. The current request's `admin` client, however, was built from the
+  // stale access token in memory, so any further Admin API call in this same
+  // loader would still 403. Force a reload with a retry flag so the next
+  // request token-exchanges a fresh token and the loader re-runs cleanly.
+  url.searchParams.set("__cl_scope_retry", "1");
+  throw redirect(url.pathname + url.search);
 }

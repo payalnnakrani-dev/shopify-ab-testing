@@ -24,7 +24,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   // See ensureScopes in shopify.server.ts — redirects the merchant through
   // Shopify's grant flow if their stored token predates read_themes.
   try {
-    await ensureScopes(session, scopes, ["read_themes"]);
+    await ensureScopes(request, session, scopes, ["read_themes"]);
   } catch (err) {
     if (err instanceof Response) throw err;
     console.warn("[app.experiments.$id] ensureScopes failed", {
