@@ -4638,6 +4638,7 @@ function VisualEditor({
   );
   const [frameLoading, setFrameLoading] = useState(true);
   const [variantMenuOpen, setVariantMenuOpen] = useState(false);
+  const [elementsOpen, setElementsOpen] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   // Full-screen toggle: expands the editor to cover the whole window (hiding the
   // Shopify admin chrome). Uses the browser Fullscreen API on the editor root;
@@ -4960,7 +4961,20 @@ function VisualEditor({
                   </Text>
                   {isControlActive ? <Badge>View only</Badge> : null}
                 </span>
-                <Icon source={ChevronDownIcon} tone="subdued" />
+                <span
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                    width: 20,
+                    height: 20,
+                    transition: "transform 0.15s ease",
+                    transform: variantMenuOpen ? "rotate(180deg)" : "none",
+                  }}
+                >
+                  <Icon source={ChevronDownIcon} tone="subdued" />
+                </span>
               </button>
               {variantMenuOpen ? (
                 <>
@@ -5029,13 +5043,38 @@ function VisualEditor({
           <div style={{ borderTop: "1px solid var(--p-color-border)" }} />
 
           <BlockStack gap="150">
-            <InlineStack align="space-between" blockAlign="center">
-              <Text as="p" variant="bodyMd" fontWeight="semibold">
+            <button
+              type="button"
+              onClick={() => setElementsOpen((o) => !o)}
+              aria-expanded={elementsOpen}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                width: "100%",
+                background: "none",
+                border: "none",
+                padding: 0,
+                cursor: "pointer",
+                color: "var(--p-color-text)",
+              }}
+            >
+              <Text as="span" variant="bodyMd" fontWeight="semibold">
                 Elements
               </Text>
-              <Icon source={ChevronUpIcon} />
-            </InlineStack>
-            {isControlActive ? (
+              <span
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: 20,
+                  height: 20,
+                }}
+              >
+                <Icon source={elementsOpen ? ChevronUpIcon : ChevronDownIcon} tone="subdued" />
+              </span>
+            </button>
+            {!elementsOpen ? null : isControlActive ? (
               <div
                 style={{
                   display: "flex",
@@ -5135,7 +5174,7 @@ function VisualEditor({
             </div>
             )}
 
-            {(visualEdits[activeGroupKey]?.length ?? 0) > 0 ? (
+            {elementsOpen && (visualEdits[activeGroupKey]?.length ?? 0) > 0 ? (
               <div style={{ borderTop: "1px solid var(--p-color-border)", paddingTop: 12 }}>
                 <BlockStack gap="150">
                   <Text as="p" variant="bodySm" fontWeight="semibold">
