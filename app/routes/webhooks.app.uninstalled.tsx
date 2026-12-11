@@ -1,13 +1,16 @@
 import type { ActionFunctionArgs } from "@remix-run/node";
-import { authenticate } from "../shopify.server";
+import { authenticate, purgeShopSessions } from "../shopify.server";
 import prisma from "../db.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { shop, session, topic } = await authenticate.webhook(request);
+  const { shop, topic } = await authenticate.webhook(request);
   console.log(`webhook: ${topic} for ${shop}`);
-  if (session) {
-    await prisma.session.deleteMany({ where: { shop } });
-  }
+  // Purge unconditionally. The previous `if (session)` guard skipped the
+  // delete whenever the webhook arrived without a resolvable session (common,
+  // since the token is already revoked by uninstall time) — which left a dead
+  // offline token in the DB that the token-exchange strategy then reused on
+  // reinstall, 403-ing every Admin API call.
+  await purgeShopSessions(shop);
   await prisma.shop.updateMany({
     where: { domain: shop },
     data: { uninstalledAt: new Date() },

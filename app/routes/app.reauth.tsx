@@ -1,22 +1,17 @@
-import type { LoaderFunctionArgs } from "@remix-run/node";
-import { authenticate, REQUIRED_SCOPES } from "../shopify.server";
+import { redirect, type LoaderFunctionArgs } from "@remix-run/node";
+import { authenticate, purgeShopSessions } from "../shopify.server";
 
-// Triggers Shopify's grant-scopes flow for the full required scope set.
-// Linked from error states (e.g. the Theme chooser "Couldn't load themes"
-// panel) so merchants whose install predates a newly-added scope can
-// re-authorize in one click.
+// Recovery entry point, linked from the Theme chooser error panel.
 //
-// scopes.request() does the work: if every listed scope is already granted
-// it returns silently (which we reload the Themes page from), otherwise it
-// throws a 401 Response carrying the App Bridge reauth header — the embedded
-// app's App Bridge client then performs a top-level redirect to Shopify's
-// grant page.
+// The failure it fixes: the stored offline token is stale (revoked on a prior
+// uninstall) so every Admin API call 403s, but the token-exchange strategy
+// keeps reusing it because offline tokens never expire in the DB. We can't ask
+// Shopify for scopes with that token (the request itself 403s), so instead we
+// purge the shop's sessions and bounce back — the next request has no session,
+// forcing a fresh token exchange that mints a working token.
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { scopes } = await authenticate.admin(request);
-  await scopes.request(REQUIRED_SCOPES);
-  // All scopes already granted — go back to the experiments page.
-  return new Response(null, {
-    status: 302,
-    headers: { Location: "/app/experiments/new" },
-  });
+  const { session } = await authenticate.admin(request);
+  await purgeShopSessions(session.shop);
+  // Next request → no session → token exchange → fresh valid token.
+  return redirect("/app/experiments/new");
 };

@@ -38,7 +38,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAppBridge } from "@shopify/app-bridge-react";
-import { authenticate, ensureScopes } from "../shopify.server";
+import { authenticate, ensureScopes, purgeShopSessions } from "../shopify.server";
 import prisma from "../db.server";
 import {
   ExperimentTypePicker,
@@ -74,6 +74,9 @@ async function loadNewExperimentShopData(admin: any) {
   // Captured so the client can show the real reason the Themes query failed
   // instead of a generic "no themes" message. Set below.
   let themesDiagnostic: string | null = null;
+  // Set when a query comes back 401/403 — signals a dead/revoked access token
+  // (not a scope problem), which the loader self-heals by purging the session.
+  let tokenForbidden = false;
   const [themesRes, templatesRes, pagesRes, productsRes, collectionsRes, blogsRes, deliveryRes] =
     await Promise.all([
       admin.graphql(`#graphql
@@ -84,6 +87,9 @@ async function loadNewExperimentShopData(admin: any) {
         }`).catch((err: unknown) => {
         const msg = describeThrown(err);
         console.error("[app.experiments.new] themes query threw", { error: msg });
+        if (err instanceof Response && (err.status === 401 || err.status === 403)) {
+          tokenForbidden = true;
+        }
         themesDiagnostic = `Request threw: ${msg}`;
         return null;
       }),
@@ -403,6 +409,7 @@ async function loadNewExperimentShopData(admin: any) {
   return {
     themes,
     themesDiagnostic: themes.length === 0 ? themesDiagnostic : null,
+    tokenForbidden,
     themeTemplates,
     storefrontPaths,
     pricingProducts,
@@ -414,6 +421,7 @@ async function loadNewExperimentShopData(admin: any) {
 const EMPTY_BULK = {
   themes: [] as Array<{ id: string; name: string; role: string; createdAt: string }>,
   themesDiagnostic: null as string | null,
+  tokenForbidden: false,
   themeTemplates: [] as Array<{ name: string; filename: string; createdAt: string; category: string }>,
   storefrontPaths: [] as Array<{ path: string; label: string; group: string }>,
   pricingProducts: [] as PricingProduct[],
@@ -465,6 +473,21 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       error: err instanceof Error ? err.message : String(err),
     });
   }
+  // Self-heal a dead access token. If a query came back 401/403 even though
+  // the session has scopes, the stored offline token is stale (e.g. revoked on
+  // a prior uninstall and reused by the token-exchange strategy). Purge the
+  // session so the next request mints a fresh token, then reload once. The
+  // __cl_reauth guard stops an infinite loop if the fresh token still fails.
+  {
+    const u = new URL(request.url);
+    if (bulk.tokenForbidden && u.searchParams.get("__cl_reauth") !== "1") {
+      invalidate(bulkCacheKey);
+      await purgeShopSessions(session.shop);
+      u.searchParams.set("__cl_reauth", "1");
+      throw redirect(u.pathname + u.search);
+    }
+  }
+
   // Don't let an empty themes list (likely a transient auth/scope issue right
   // after reinstall) stay cached for 5 minutes — invalidate so the next
   // request retries fresh.

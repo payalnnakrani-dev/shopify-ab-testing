@@ -59,6 +59,22 @@ export const sessionStorage = shopify.sessionStorage;
 export const REQUIRED_SCOPES = APP_SCOPES;
 
 /**
+ * Deletes every stored session for a shop so the next request is forced
+ * through a fresh token exchange.
+ *
+ * Needed because the token-exchange strategy skips re-exchange whenever a
+ * stored offline session looks active — and offline tokens never carry an
+ * expiry, so a token that Shopify revoked on uninstall stays "active" in our
+ * DB forever and gets reused on reinstall, returning 403 on every Admin API
+ * call (even scope-free ones like `shop { name }`).
+ */
+export async function purgeShopSessions(shop: string): Promise<number> {
+  const { count } = await prisma.session.deleteMany({ where: { shop } });
+  console.warn("[purgeShopSessions] deleted sessions", { shop, count });
+  return count;
+}
+
+/**
  * Guarantees the current merchant session has the given scopes granted.
  *
  * Why this exists: shopify-app-remix's token-exchange strategy skips re-exchange
