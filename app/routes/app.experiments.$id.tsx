@@ -1,5 +1,5 @@
 import { redirect, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
-import { Form, useLoaderData, useSubmit } from "@remix-run/react";
+import { Form, useFetcher, useLoaderData, useSubmit } from "@remix-run/react";
 import {
   Badge,
   BlockStack,
@@ -13,11 +13,14 @@ import {
   TextField,
 } from "@shopify/polaris";
 import { ClipboardIcon, ExternalIcon } from "@shopify/polaris-icons";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { authenticate, ensureScopes } from "../shopify.server";
 import prisma from "../db.server";
 import { computeExperimentResults } from "../lib/experiment.server";
 import { cached, invalidate } from "../lib/server-cache";
+import { TestReadiness } from "../components/SampleSizePlanner";
+import { TrafficAllocationManager } from "../components/TrafficAllocationManager";
+import type { Group } from "../components/TestGroupsBar";
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const { admin, session, scopes } = await authenticate.admin(request);
@@ -140,6 +143,33 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
           });
         }
       }
+      break;
+    }
+    case "update-traffic": {
+      // Persist variant split weights + the campaign inclusion %.
+      let groups: Array<{ key: string; weight: number }> = [];
+      try {
+        groups = JSON.parse(String(form.get("groups") || "[]"));
+      } catch {
+        groups = [];
+      }
+      let trafficAllocation = parseInt(String(form.get("trafficAllocation") || "100"), 10);
+      if (!Number.isFinite(trafficAllocation)) trafficAllocation = 100;
+      trafficAllocation = Math.max(1, Math.min(100, trafficAllocation));
+
+      const existing = await prisma.variant.findMany({ where: { experimentId: id } });
+      const byKey = new Map(existing.map((v) => [v.key, v]));
+      for (const g of groups) {
+        const match = byKey.get(g.key);
+        if (match) {
+          const w = Math.max(0, Math.min(100, Math.round(Number(g.weight) || 0)));
+          await prisma.variant.update({ where: { id: match.id }, data: { weight: w } });
+        }
+      }
+      await prisma.experiment.update({
+        where: { id },
+        data: { trafficAllocation },
+      });
       break;
     }
     case "update-modifications": {
@@ -520,6 +550,50 @@ export default function ExperimentDetail() {
     submit(fd, { method: "post", replace: false });
   }
 
+  // ── Traffic allocation (editable) ──────────────────────────────────────────
+  const trafficFetcher = useFetcher();
+  const savingTraffic = trafficFetcher.state !== "idle";
+  const [trafficGroups, setTrafficGroups] = useState<Group[]>(() =>
+    experiment.variants.map((v) => ({
+      key: v.key,
+      name: v.name,
+      isControl: v.isControl,
+      weight: v.weight,
+    })),
+  );
+  const [trafficPct, setTrafficPct] = useState<number>(experiment.trafficAllocation);
+  // Re-seed local state whenever the loader data changes (e.g. after a save).
+  useEffect(() => {
+    setTrafficGroups(
+      experiment.variants.map((v) => ({
+        key: v.key,
+        name: v.name,
+        isControl: v.isControl,
+        weight: v.weight,
+      })),
+    );
+    setTrafficPct(experiment.trafficAllocation);
+  }, [experiment]);
+  const trafficDirty =
+    JSON.stringify(trafficGroups.map((g) => ({ k: g.key, w: g.weight })).concat()) +
+      `|${trafficPct}` !==
+    JSON.stringify(
+      experiment.variants.map((v) => ({ k: v.key, w: v.weight })),
+    ) +
+      `|${experiment.trafficAllocation}`;
+  function saveTraffic() {
+    trafficFetcher.submit(
+      {
+        intent: "update-traffic",
+        groups: JSON.stringify(
+          trafficGroups.map((g) => ({ key: g.key, weight: g.weight })),
+        ),
+        trafficAllocation: String(trafficPct),
+      },
+      { method: "post" },
+    );
+  }
+
   const status = experiment.status;
   const targeting = (experiment.targeting as any) ?? {};
   const audience = targeting.audience ?? {};
@@ -681,6 +755,47 @@ export default function ExperimentDetail() {
             />
           </BlockStack>
         </Card>
+
+        <TestReadiness
+          status={status}
+          startedAt={
+            experiment.startedAt
+              ? new Date(experiment.startedAt).toISOString()
+              : null
+          }
+          controlRate={controlBin?.rate ?? 0}
+          variants={experiment.variants.map((v) => ({
+            key: v.key,
+            name: v.name,
+            isControl: v.isControl,
+            visitors:
+              results.totals.find((t) => t.variantKey === v.key)?.visitors ?? 0,
+          }))}
+          significantWinnerKey={
+            results.winningEvidenceStrong ? results.winningVariantKey : null
+          }
+        />
+
+        <TrafficAllocationManager
+          groups={trafficGroups}
+          onGroupsChange={setTrafficGroups}
+          trafficAllocation={trafficPct}
+          onTrafficAllocationChange={setTrafficPct}
+          onReset={() => {
+            setTrafficGroups(
+              experiment.variants.map((v) => ({
+                key: v.key,
+                name: v.name,
+                isControl: v.isControl,
+                weight: v.weight,
+              })),
+            );
+            setTrafficPct(experiment.trafficAllocation);
+          }}
+          onSave={saveTraffic}
+          saving={savingTraffic}
+          dirty={trafficDirty}
+        />
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           <Card>

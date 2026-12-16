@@ -46,6 +46,8 @@ import {
   type ExperienceCard,
 } from "../components/ExperimentTypePicker";
 import { TestGroupsBar, GROUP_COLORS, MAX_GROUPS, type Group } from "../components/TestGroupsBar";
+import { SampleSizeCalculator } from "../components/SampleSizePlanner";
+import { TrafficAllocationManager } from "../components/TrafficAllocationManager";
 import { cached, invalidate } from "../lib/server-cache";
 import { signShop } from "../utils/preview-proxy.server";
 
@@ -561,11 +563,29 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   }
   const exclusiveGroups = Array.from(byName.values());
 
+  // Rough daily-traffic estimate to prefill the sample-size planner: assignments
+  // created in the last 30 days, averaged per day. Best-effort — a failure here
+  // just leaves the planner's "visitors per day" field blank.
+  let avgDailyVisitors = 0;
+  try {
+    const since = new Date(Date.now() - 30 * 86400000);
+    const recent = await prisma.assignment.count({
+      where: { shopDomain: session.shop, firstSeenAt: { gte: since } },
+    });
+    avgDailyVisitors = Math.round(recent / 30);
+  } catch (err) {
+    console.warn("[app.experiments.new] daily-traffic estimate failed", {
+      shop: session.shop,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
   return {
     ...bulk,
     shopName,
     shopDomain: session.shop,
     storefrontUrl: `https://${session.shop}`,
+    avgDailyVisitors,
     // Signed shop for the storefront preview proxy (/preview-proxy). Lets the
     // Visual Editor embed the storefront despite Shopify's frame-ancestors 'none'.
     previewSig: signShop(session.shop),
@@ -588,6 +608,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const primaryType = String(form.get("type") || "product_page");
   const primaryCardId = String(form.get("cardId") || "");
   if (!name) return { error: "Name is required." };
+
+  // Campaign inclusion % — clamp to 1–100 (0 would make the test eligible to
+  // no one). Defaults to 100 when the field is absent.
+  let trafficAllocation = parseInt(String(form.get("trafficAllocation") || "100"), 10);
+  if (!Number.isFinite(trafficAllocation)) trafficAllocation = 100;
+  trafficAllocation = Math.max(1, Math.min(100, trafficAllocation));
 
   let groups: Group[] = [];
   try {
@@ -674,7 +700,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       name,
       type: primaryType as any,
       primaryKpi: "conversion_rate",
-      trafficAllocation: 100,
+      trafficAllocation,
       targeting: { ...targeting, cardId: primaryCardId } as any,
       variants: {
         create: groups.map((g) => ({
@@ -859,6 +885,9 @@ function Builder({
   }>;
   exclusiveGroups: Array<{ id: string; name: string; experimentIds: string[] }>;
 }) {
+  // Store's recent daily traffic, for the sample-size planner's duration
+  // estimate. Read straight from the route loader (same pattern as VisualEditor).
+  const { avgDailyVisitors } = useLoaderData<typeof loader>();
   const [name, setName] = useState(primaryCard.title);
   const [editingName, setEditingName] = useState(false);
 
@@ -866,6 +895,10 @@ function Builder({
     { key: "control", name: "Control Group", isControl: true, weight: 50 },
     { key: "a", name: "Test Group A", isControl: false, weight: 50 },
   ]);
+
+  // Campaign inclusion % (the experiment's trafficAllocation). 100 = every
+  // eligible visitor enters the test; lower values ramp exposure up gradually.
+  const [trafficAllocation, setTrafficAllocation] = useState(100);
 
   // Which test types are stacked onto this experiment (primary + any added)
   const [stackedCardIds, setStackedCardIds] = useState<string[]>([primaryCard.id]);
@@ -1023,6 +1056,7 @@ function Builder({
     type: primaryCard.type,
     cardId: primaryCard.id,
     name,
+    trafficAllocation: String(trafficAllocation),
     groups: JSON.stringify(groups),
     testTypeConfigs: JSON.stringify(
       // Fold the Visual Editor's element edits into the stored config under a
@@ -1104,6 +1138,27 @@ function Builder({
               />
             </BlockStack>
           </Card>
+
+          {/* Traffic Allocation Manager */}
+          <TrafficAllocationManager
+            groups={groups}
+            onGroupsChange={setGroups}
+            trafficAllocation={trafficAllocation}
+            onTrafficAllocationChange={setTrafficAllocation}
+            onReset={() => {
+              const even = Math.floor(100 / groups.length);
+              setGroups(
+                groups.map((g, i) => ({
+                  ...g,
+                  weight:
+                    i === groups.length - 1
+                      ? 100 - even * (groups.length - 1)
+                      : even,
+                })),
+              );
+              setTrafficAllocation(100);
+            }}
+          />
 
           {/* Per-stacked-card configuration */}
           {stackedCards.map((card) => (
@@ -1197,6 +1252,12 @@ function Builder({
               </div>
             </BlockStack>
           </Card>
+
+          {/* Sample-size & duration planner */}
+          <SampleSizeCalculator
+            defaultDailyVisitors={avgDailyVisitors}
+            variants={groups.length}
+          />
 
           {/* Styles & Javascript — collapsible */}
           <Card>
