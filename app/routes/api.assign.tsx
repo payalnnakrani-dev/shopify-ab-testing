@@ -21,6 +21,20 @@ const CORS = {
   "Cache-Control": "no-store",
 };
 
+// Crawlers, link unfurlers, uptime checks and preview bots that execute JS also
+// hit this endpoint. We don't want them bucketed into an experiment or counted
+// as visitors (it pads the denominators and never converts), so we detect them
+// by User-Agent and return an empty assignment set without touching the DB.
+// Pattern is a trimmed version of the widely used `isbot` list.
+const BOT_UA =
+  /bot|crawl|spider|slurp|mediapartners|bingpreview|facebookexternalhit|facebot|ia_archiver|embedly|quora link preview|showyoubot|outbrain|pinterest|vkshare|w3c_validator|whatsapp|telegrambot|discordbot|slackbot|linkedinbot|twitterbot|applebot|google-inspectiontool|google page speed|lighthouse|headlesschrome|phantomjs|puppeteer|playwright|monitor|uptime|pingdom|statuscake|site24x7|gtmetrix|screaming frog|semrush|ahrefs|mj12bot|dotbot|petalbot|yandex|baiduspider|duckduckbot|sogou|exabot|archive\.org_bot|curl|wget|python-requests|axios|go-http-client|okhttp|java\/|node-fetch|libwww-perl/i;
+
+function isBot(request: Request): boolean {
+  const ua = request.headers.get("user-agent") || "";
+  if (!ua) return true; // real browsers always send a UA; empty = automated
+  return BOT_UA.test(ua);
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
 
@@ -29,6 +43,14 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const visitorId = url.searchParams.get("v");
   if (!shop || !visitorId) {
     return json({ error: "shop and v required" }, { status: 400, headers: CORS });
+  }
+
+  // Bot traffic: respond normally (so the storefront script doesn't error) but
+  // don't assign a variant or persist anything. Keeps "Visitors in test" to
+  // real browsers. Preview requests from the merchant are always let through.
+  const isPreview = url.searchParams.has("preview_exp");
+  if (!isPreview && isBot(request)) {
+    return json({ visitorId, assignments: [] }, { headers: CORS });
   }
 
   const ctx: VisitorContext = {
