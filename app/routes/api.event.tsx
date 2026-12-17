@@ -7,7 +7,9 @@ import prisma from "../db.server";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  // See api.assign.tsx: allow the legacy ngrok-skip header older convertlab.js
+  // builds still send, so the CORS preflight doesn't reject event POSTs.
+  "Access-Control-Allow-Headers": "Content-Type, ngrok-skip-browser-warning",
   "Cache-Control": "no-store",
 };
 

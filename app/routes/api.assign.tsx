@@ -13,7 +13,11 @@ import {
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  // Older deployed builds of the theme extension's convertlab.js still send the
+  // dev-only `ngrok-skip-browser-warning` header. It's harmless but must be
+  // allow-listed or the browser's preflight rejects the whole request. Keep it
+  // here even after redeploying the extension (the current script omits it).
+  "Access-Control-Allow-Headers": "Content-Type, ngrok-skip-browser-warning",
   "Cache-Control": "no-store",
 };
 
