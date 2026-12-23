@@ -44,7 +44,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 
   // Themes list rarely changes — cache the GraphQL round-trip per shop so
   // every open of an experiment detail doesn't repay that latency.
-  const [results, shop, themes] = await Promise.all([
+  const [results, shop, themes, sampleProductHandle] = await Promise.all([
     computeExperimentResults(id),
     prisma.shop.findUnique({ where: { domain: session.shop } }),
     cached<Array<{ id: string; name: string; role: string }>>(
@@ -63,6 +63,25 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         return j.data?.themes?.nodes ?? [];
       },
     ),
+    // One published product handle, so a Template Test on the "Products"
+    // category can default the preview path to /products/<handle> — otherwise
+    // the ?view=<suffix> override has no product page to apply to.
+    cached<string | null>(
+      `sampleProduct:${session.shop}`,
+      10 * 60_000,
+      async () => {
+        const res = await admin.graphql(`#graphql
+          query FirstProduct {
+            products(first: 1, query: "status:active") {
+              nodes { handle }
+            }
+          }`);
+        const j = (await res.json()) as {
+          data?: { products?: { nodes: Array<{ handle: string }> } };
+        };
+        return j.data?.products?.nodes?.[0]?.handle ?? null;
+      },
+    ),
   ]);
 
   return {
@@ -71,6 +90,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     currency: shop?.currency ?? "USD",
     shopDomain: session.shop,
     themes,
+    sampleProductHandle,
   };
 };
 
@@ -540,7 +560,7 @@ function audienceLabel(arr: string[] | undefined, allLabel: string) {
 }
 
 export default function ExperimentDetail() {
-  const { experiment, results, currency, shopDomain, themes } =
+  const { experiment, results, currency, shopDomain, themes, sampleProductHandle } =
     useLoaderData<typeof loader>();
   const submit = useSubmit();
 
@@ -907,6 +927,7 @@ export default function ExperimentDetail() {
           experimentId={experiment.id}
           shopDomain={shopDomain}
           themes={themes}
+          sampleProductHandle={sampleProductHandle}
           variants={experiment.variants.map((v) => ({
             id: v.id,
             key: v.key,
@@ -1103,11 +1124,13 @@ function PreviewCard({
   experimentId,
   shopDomain,
   themes,
+  sampleProductHandle,
   variants,
 }: {
   experimentId: string;
   shopDomain: string;
   themes: Array<{ id: string; name: string; role: string }>;
+  sampleProductHandle: string | null;
   variants: Array<{
     id: string;
     key: string;
@@ -1118,7 +1141,32 @@ function PreviewCard({
 }) {
   const mainTheme = themes.find((t) => t.role === "MAIN");
   const [themeId, setThemeId] = useState<string>(mainTheme?.id ?? themes[0]?.id ?? "");
-  const [path, setPath] = useState<string>("/");
+  // For a Template Test, default the storefront path to a page the alternate
+  // template actually applies to, so opening the preview adds ?view=<suffix>
+  // automatically instead of landing on the homepage where it has no effect.
+  // A "Products" template needs a real product handle; the others have a
+  // reliable default landing page.
+  const defaultPath = useMemo(() => {
+    for (const v of variants) {
+      const tc = v.payload?.testTypes?.template_changes;
+      if (!tc) continue;
+      const slots: any[] = Array.isArray(tc) ? tc : tc?.byGroup?.[v.key];
+      const category: string | undefined = Array.isArray(slots) ? slots[0]?.category : undefined;
+      if (!category) continue;
+      switch (category) {
+        case "Products":
+          return sampleProductHandle ? `/products/${sampleProductHandle}` : "/";
+        case "Collections":
+          return "/collections/all";
+        case "Homepage":
+          return "/";
+        default:
+          return "/";
+      }
+    }
+    return "/";
+  }, [variants, sampleProductHandle]);
+  const [path, setPath] = useState<string>(defaultPath);
   const [copied, setCopied] = useState<string | null>(null);
 
   /**
