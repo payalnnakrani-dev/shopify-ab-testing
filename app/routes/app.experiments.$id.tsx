@@ -16,7 +16,7 @@ import { ClipboardIcon, ExternalIcon } from "@shopify/polaris-icons";
 import { useEffect, useMemo, useState } from "react";
 import { authenticate, ensureScopes } from "../shopify.server";
 import prisma from "../db.server";
-import { computeExperimentResults } from "../lib/experiment.server";
+import { computeExperimentResults, computeDailyTimeseries } from "../lib/experiment.server";
 import { cached, invalidate } from "../lib/server-cache";
 import { TestReadiness } from "../components/SampleSizePlanner";
 import { TrafficAllocationManager } from "../components/TrafficAllocationManager";
@@ -44,8 +44,9 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 
   // Themes list rarely changes — cache the GraphQL round-trip per shop so
   // every open of an experiment detail doesn't repay that latency.
-  const [results, shop, themes] = await Promise.all([
+  const [results, timeseries, shop, themes] = await Promise.all([
     computeExperimentResults(id),
+    computeDailyTimeseries(id),
     prisma.shop.findUnique({ where: { domain: session.shop } }),
     cached<Array<{ id: string; name: string; role: string }>>(
       `themes:${session.shop}`,
@@ -68,6 +69,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   return {
     experiment,
     results,
+    timeseries,
     currency: shop?.currency ?? "USD",
     shopDomain: session.shop,
     themes,
@@ -513,6 +515,567 @@ function ExperimentDashboard({
   );
 }
 
+// ───────────────────────── PDP-style Summary dashboard ─────────────────────
+// A richer results view modeled on the reference PDP test layout: a meta strip,
+// a dark "Key Metrics" banner, per-metric cards with confidence + mini bar
+// charts, a breakdown table with lift badges, and a Performance-Over-Time line
+// chart. All values derive from the existing `results` + `timeseries` data.
+
+type TsRow = { day: string; visitors: number; conversions: number; revenueCents: number };
+type Timeseries = { days: string[]; byVariant: Record<string, TsRow[]> };
+
+function audienceAll(arr: string[] | undefined, allLabel: string) {
+  if (!arr || arr.length === 0 || arr.includes("all")) return allLabel;
+  if (arr.length === 1) return arr[0];
+  return `${arr.length} selected`;
+}
+
+function LiftBadge({ value }: { value: number | null | undefined }) {
+  if (value == null || !Number.isFinite(value) || value === 0) return null;
+  const up = value > 0;
+  return (
+    <span
+      style={{
+        fontSize: 11,
+        fontWeight: 700,
+        padding: "1px 6px",
+        borderRadius: 6,
+        background: up ? "#d1fae5" : "#fee2e2",
+        color: up ? "#065f46" : "#991b1b",
+        whiteSpace: "nowrap",
+      }}
+    >
+      {up ? "+" : ""}
+      {(value * 100).toFixed(0)}%
+    </span>
+  );
+}
+
+function MetricCard({
+  title,
+  controlLabel,
+  challengerLabel,
+  controlValue,
+  challengerValue,
+  format,
+  lift,
+  confidencePct,
+  hasData,
+}: {
+  title: string;
+  controlLabel: string;
+  challengerLabel: string;
+  controlValue: number;
+  challengerValue: number;
+  format: (n: number) => string;
+  lift: number | null;
+  confidencePct: number | null;
+  hasData: boolean;
+}) {
+  const maxVal = Math.max(controlValue, challengerValue, 0);
+  const niceMax = maxVal > 0 ? niceCeil(maxVal * 1.15) : 1;
+  const down = (lift ?? 0) < 0;
+  const Bar = ({ value, color, label }: { value: number; color: string; label: string }) => (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+      <div style={{ fontSize: 12, fontWeight: 600 }}>{format(value)}</div>
+      <div
+        style={{
+          width: "70%",
+          maxWidth: 70,
+          height: Math.max((value / niceMax) * 90, value > 0 ? 6 : 2),
+          background: value > 0 ? color : "var(--p-color-border)",
+          borderRadius: "6px 6px 0 0",
+          transition: "height .35s ease",
+        }}
+      />
+      <div style={{ fontSize: 11, color: "var(--p-color-text-subdued)" }}>{label}</div>
+    </div>
+  );
+  return (
+    <div
+      style={{
+        border: "1px solid var(--p-color-border)",
+        borderRadius: 12,
+        padding: 16,
+        background: "var(--p-color-bg-surface)",
+        display: "flex",
+        flexDirection: "column",
+        gap: 12,
+      }}
+    >
+      <InlineStack align="space-between" blockAlign="start">
+        <BlockStack gap="050">
+          <InlineStack gap="150" blockAlign="center">
+            <span
+              style={{
+                fontSize: 16,
+                fontWeight: 700,
+                color: down ? "#dc2626" : "#059669",
+              }}
+            >
+              {hasData && lift != null ? `${down ? "↓" : "↑"} ${lift > 0 ? "+" : ""}${(lift * 100).toFixed(0)}%` : "—"}
+            </span>
+          </InlineStack>
+          <Text as="span" variant="bodyMd" fontWeight="semibold">
+            {title}
+          </Text>
+          <Text as="span" variant="bodySm" tone="subdued">
+            {challengerLabel} vs {controlLabel}
+          </Text>
+        </BlockStack>
+        <div style={{ textAlign: "right" }}>
+          <div style={{ fontSize: 10, color: "var(--p-color-text-subdued)", marginBottom: 2 }}>
+            Confidence Level
+          </div>
+          {confidencePct == null ? (
+            <Text as="span" variant="bodySm" tone="subdued">
+              Collecting Data
+            </Text>
+          ) : (
+            <InlineStack gap="150" blockAlign="center">
+              <ConfidenceMeter pct={confidencePct} />
+              <span style={{ fontSize: 12, fontWeight: 600, color: "#059669" }}>{confidencePct}%</span>
+            </InlineStack>
+          )}
+        </div>
+      </InlineStack>
+      {hasData ? (
+        <div style={{ display: "flex", alignItems: "flex-end", gap: 12, minHeight: 120 }}>
+          <Bar value={controlValue} color={BAR_BLUE} label={controlLabel} />
+          <Bar value={challengerValue} color="#10b981" label={challengerLabel} />
+        </div>
+      ) : (
+        <div
+          style={{
+            minHeight: 120,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            color: "var(--p-color-text-subdued)",
+            fontSize: 12,
+            background: "var(--p-color-bg-surface-secondary)",
+            borderRadius: 8,
+          }}
+        >
+          No data yet
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PerformanceOverTime({
+  timeseries,
+  controlKey,
+  challengerKey,
+  controlName,
+  challengerName,
+  currency,
+}: {
+  timeseries: Timeseries;
+  controlKey: string;
+  challengerKey: string;
+  controlName: string;
+  challengerName: string;
+  currency: string;
+}) {
+  const [metric, setMetric] = useState<"cvr" | "rpv">("cvr");
+  const [mode, setMode] = useState<"aggregate" | "daily">("aggregate");
+  const days = timeseries.days ?? [];
+
+  function series(rows: TsRow[] | undefined) {
+    const out: number[] = [];
+    let cV = 0,
+      cC = 0,
+      cR = 0;
+    for (const r of rows ?? []) {
+      cV += r.visitors;
+      cC += r.conversions;
+      cR += r.revenueCents;
+      if (mode === "aggregate") {
+        out.push(metric === "cvr" ? (cV > 0 ? cC / cV : 0) : cV > 0 ? cR / cV : 0);
+      } else {
+        out.push(
+          metric === "cvr"
+            ? r.visitors > 0
+              ? r.conversions / r.visitors
+              : 0
+            : r.visitors > 0
+              ? r.revenueCents / r.visitors
+              : 0,
+        );
+      }
+    }
+    return out;
+  }
+
+  const ctl = series(timeseries.byVariant?.[controlKey]);
+  const chl = series(timeseries.byVariant?.[challengerKey]);
+  const fmt = (v: number) => (metric === "cvr" ? pctLabel(v) : money(v, currency));
+  const maxV = Math.max(0, ...ctl, ...chl);
+  const niceMax = maxV > 0 ? niceCeil(maxV * 1.1) : metric === "cvr" ? 0.03 : 100;
+
+  const W = 680,
+    H = 220,
+    padL = 48,
+    padB = 28,
+    padT = 10,
+    padR = 12;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const n = days.length;
+  const x = (i: number) => (n <= 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
+  const y = (v: number) => padT + plotH - (niceMax > 0 ? (v / niceMax) * plotH : 0);
+  const path = (arr: number[]) =>
+    arr.map((v, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  const ticks = [1, 0.75, 0.5, 0.25, 0];
+
+  return (
+    <Card>
+      <BlockStack gap="300">
+        <InlineStack align="space-between" blockAlign="center">
+          <Text as="h3" variant="headingSm">
+            Performance Over Time
+          </Text>
+          <InlineStack gap="200" blockAlign="center">
+            <div style={{ display: "inline-flex", border: "1px solid var(--p-color-border)", borderRadius: 8, overflow: "hidden" }}>
+              {(["daily", "aggregate"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  style={{
+                    padding: "4px 12px",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    border: "none",
+                    cursor: "pointer",
+                    background: mode === m ? "#1f2937" : "white",
+                    color: mode === m ? "white" : "var(--p-color-text)",
+                  }}
+                >
+                  {m === "daily" ? "Daily" : "Aggregate"}
+                </button>
+              ))}
+            </div>
+            <div style={{ minWidth: 200 }}>
+              <Select
+                label=""
+                labelHidden
+                options={[
+                  { label: "Conversion rate over time", value: "cvr" },
+                  { label: "Revenue per visitor", value: "rpv" },
+                ]}
+                value={metric}
+                onChange={(v) => setMetric(v as "cvr" | "rpv")}
+              />
+            </div>
+          </InlineStack>
+        </InlineStack>
+
+        <InlineStack gap="300" blockAlign="center">
+          <InlineStack gap="150" blockAlign="center">
+            <span style={{ width: 12, height: 3, background: "#9ca3af", display: "inline-block", borderRadius: 2 }} />
+            <Text as="span" variant="bodySm" tone="subdued">
+              {controlName}
+            </Text>
+          </InlineStack>
+          <InlineStack gap="150" blockAlign="center">
+            <span style={{ width: 12, height: 3, background: "#10b981", display: "inline-block", borderRadius: 2 }} />
+            <Text as="span" variant="bodySm" tone="subdued">
+              {challengerName}
+            </Text>
+          </InlineStack>
+        </InlineStack>
+
+        {n === 0 ? (
+          <div
+            style={{
+              height: H,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "var(--p-color-text-subdued)",
+              fontSize: 13,
+            }}
+          >
+            No visitors recorded yet — the chart fills in as shoppers enter the test.
+          </div>
+        ) : (
+          <svg width="100%" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Performance over time">
+            {ticks.map((f) => (
+              <g key={f}>
+                <line x1={padL} x2={W - padR} y1={y(niceMax * f)} y2={y(niceMax * f)} stroke="var(--p-color-border)" strokeDasharray="3 3" />
+                <text x={padL - 6} y={y(niceMax * f) + 3} textAnchor="end" fontSize="10" fill="var(--p-color-text-subdued)">
+                  {fmt(niceMax * f)}
+                </text>
+              </g>
+            ))}
+            {days.map((d, i) =>
+              i === 0 || i === n - 1 || (n > 4 && i === Math.floor((n - 1) / 2)) ? (
+                <text key={d} x={x(i)} y={H - 8} textAnchor="middle" fontSize="10" fill="var(--p-color-text-subdued)">
+                  {new Date(d + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                </text>
+              ) : null,
+            )}
+            <path d={path(ctl)} fill="none" stroke="#9ca3af" strokeWidth={2} />
+            <path d={path(chl)} fill="none" stroke="#10b981" strokeWidth={2} />
+          </svg>
+        )}
+      </BlockStack>
+    </Card>
+  );
+}
+
+function PdpSummaryDashboard({
+  experiment,
+  results,
+  timeseries,
+  currency,
+  audience,
+  rulesTested,
+}: {
+  experiment: any;
+  results: any;
+  timeseries: Timeseries;
+  currency: string;
+  audience: any;
+  rulesTested: number;
+}) {
+  const [bannerMode, setBannerMode] = useState<"revenue" | "profit">("revenue");
+  const variants = experiment.variants as Array<{ key: string; name: string; isControl: boolean }>;
+  const control = variants.find((v) => v.isControl) ?? variants[0];
+  const challenger = variants.find((v) => !v.isControl) ?? variants[1] ?? control;
+
+  const totalsByKey = new Map<string, any>((results.totals ?? []).map((t: any) => [t.variantKey, t]));
+  const binByKey = new Map<string, any>((results.binary ?? []).map((b: any) => [b.variantKey, b]));
+  const contByKey = new Map<string, any>((results.continuous ?? []).map((c: any) => [c.variantKey, c]));
+
+  const ct = totalsByKey.get(control.key) ?? {};
+  const xt = totalsByKey.get(challenger.key) ?? {};
+  const ppv = (t: any) => (t.visitors > 0 ? Math.round(((t.profitPerOrderCents ?? 0) * (t.orders ?? 0)) / t.visitors) : 0);
+  const rate = (key: string, t: any) => binByKey.get(key)?.rate ?? (t.visitors > 0 ? (t.conversions ?? 0) / t.visitors : 0);
+  const liftOf = (test: number, ctl: number) => (ctl > 0 ? (test - ctl) / ctl : test > 0 ? 1 : 0);
+
+  const totalVisitors = (results.totals ?? []).reduce((a: number, t: any) => a + (t.visitors ?? 0), 0);
+  const totalOrders = (results.totals ?? []).reduce((a: number, t: any) => a + (t.orders ?? 0), 0);
+  const hasVisitors = totalVisitors > 0;
+  const hasOrders = totalOrders > 0;
+
+  const cvrLift = liftOf(rate(challenger.key, xt), rate(control.key, ct));
+  const rpvLift = liftOf(xt.rpvCents ?? 0, ct.rpvCents ?? 0);
+  const ppvLift = liftOf(ppv(xt), ppv(ct));
+
+  const challBin = binByKey.get(challenger.key);
+  const challCont = contByKey.get(challenger.key);
+  const cvrConf = hasVisitors && challBin?.probabilityBest != null ? Math.round(challBin.probabilityBest * 100) : null;
+  const rpvConf = hasOrders && challCont?.pValue != null ? Math.max(0, Math.min(100, Math.round((1 - challCont.pValue) * 100))) : null;
+
+  // Monthly uplift projection: extra per-visitor value × projected monthly visitors.
+  const daysRunning = experiment.startedAt
+    ? Math.max(1, (Date.now() - new Date(experiment.startedAt).getTime()) / 86400000)
+    : 1;
+  const projMonthlyVisitors = (totalVisitors / daysRunning) * 30;
+  const monthlyRevUplift = Math.round(((xt.rpvCents ?? 0) - (ct.rpvCents ?? 0)) * projMonthlyVisitors);
+  const monthlyProfitUplift = Math.round((ppv(xt) - ppv(ct)) * projMonthlyVisitors);
+
+  const metaItems = [
+    { label: "Test Started", value: experiment.startedAt ? fmtDate(experiment.startedAt) : "—" },
+    { label: "Test Ended", value: experiment.stoppedAt ? fmtDate(experiment.stoppedAt) : "—" },
+    { label: "Visitors", value: audienceAll(audience?.visitorTypes, "All") },
+    { label: "Devices", value: audienceAll(audience?.deviceTypes, "All devices") },
+    { label: "Countries", value: audienceAll(audience?.countries, "All countries") },
+    { label: "Traffic Sources", value: audienceAll(audience?.trafficSources, "All sources") },
+    { label: "Rules tested", value: String(rulesTested) },
+  ];
+
+  const revActive = bannerMode === "revenue";
+  const bannerStats = [
+    { label: "Monthly Revenue Uplift", value: hasOrders ? money(monthlyRevUplift, currency) : "—", on: revActive },
+    { label: "Revenue Increase", value: hasOrders ? `${rpvLift > 0 ? "+" : ""}${(rpvLift * 100).toFixed(0)}%` : "—", on: revActive },
+    { label: "Monthly Profit Uplift", value: hasOrders && monthlyProfitUplift !== 0 ? money(monthlyProfitUplift, currency) : "—", on: !revActive },
+    { label: "Profit Increase", value: hasOrders && ppvLift !== 0 ? `${ppvLift > 0 ? "+" : ""}${(ppvLift * 100).toFixed(0)}%` : "—", on: !revActive },
+    { label: "Confidence Level", value: cvrConf != null ? `${cvrConf}%` : "—", on: true },
+  ];
+
+  const breakdown = [
+    { v: control, t: ct, isControl: true },
+    { v: challenger, t: xt, isControl: false },
+  ];
+
+  return (
+    <BlockStack gap="400">
+      {/* Meta strip */}
+      <Card>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
+          {metaItems.map((m) => (
+            <div key={m.label} style={{ minWidth: 120 }}>
+              <div style={{ fontSize: 11, color: "var(--p-color-text-subdued)", fontWeight: 600 }}>{m.label}</div>
+              <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>{m.value}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {/* Key Metrics banner */}
+      <div style={{ background: "#0f3d2e", borderRadius: 12, padding: "18px 20px", color: "white" }}>
+        <InlineStack align="space-between" blockAlign="center">
+          <InlineStack gap="150" blockAlign="center">
+            <span style={{ fontSize: 15 }}>📊</span>
+            <span style={{ fontSize: 15, fontWeight: 700 }}>Key Metrics</span>
+          </InlineStack>
+          <div style={{ display: "inline-flex", background: "rgba(255,255,255,0.12)", borderRadius: 8, padding: 3 }}>
+            {(["revenue", "profit"] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => setBannerMode(m)}
+                style={{
+                  padding: "4px 12px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: "none",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  background: bannerMode === m ? "white" : "transparent",
+                  color: bannerMode === m ? "#0f3d2e" : "rgba(255,255,255,0.85)",
+                }}
+              >
+                {m === "revenue" ? "Revenue Increase" : "Profit Increase"}
+              </button>
+            ))}
+          </div>
+        </InlineStack>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 16, marginTop: 16 }}>
+          {bannerStats.map((s) => (
+            <div key={s.label} style={{ opacity: s.on ? 1 : 0.5 }}>
+              <div style={{ fontSize: 11, color: "rgba(255,255,255,0.7)", fontWeight: 500 }}>{s.label}</div>
+              <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{s.value}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Metric cards */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 16 }}>
+        <MetricCard
+          title="Conversion Rate"
+          controlLabel={control.name}
+          challengerLabel={challenger.name}
+          controlValue={rate(control.key, ct)}
+          challengerValue={rate(challenger.key, xt)}
+          format={(v) => pctLabel(v)}
+          lift={cvrLift}
+          confidencePct={cvrConf}
+          hasData={hasVisitors}
+        />
+        <MetricCard
+          title="Revenue Per Visitor"
+          controlLabel={control.name}
+          challengerLabel={challenger.name}
+          controlValue={ct.rpvCents ?? 0}
+          challengerValue={xt.rpvCents ?? 0}
+          format={(v) => money(v, currency, 2)}
+          lift={rpvLift}
+          confidencePct={rpvConf}
+          hasData={hasOrders}
+        />
+        <MetricCard
+          title="Profit Per Visitor"
+          controlLabel={control.name}
+          challengerLabel={challenger.name}
+          controlValue={ppv(ct)}
+          challengerValue={ppv(xt)}
+          format={(v) => money(v, currency, 2)}
+          lift={ppvLift}
+          confidencePct={null}
+          hasData={hasOrders && (ppv(ct) > 0 || ppv(xt) > 0)}
+        />
+      </div>
+
+      {/* Breakdown table */}
+      <Card>
+        <BlockStack gap="300">
+          <Text as="h3" variant="headingSm">
+            Breakdown
+          </Text>
+          <div style={{ border: "1px solid var(--p-color-border)", borderRadius: 8, overflow: "auto" }}>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1.6fr repeat(8, 1fr)",
+                padding: "10px 14px",
+                background: "var(--p-color-bg-fill-secondary)",
+                fontSize: 12,
+                fontWeight: 600,
+                minWidth: 760,
+              }}
+            >
+              <div>Variation</div>
+              <div>Visitors</div>
+              <div>Orders</div>
+              <div>Revenue</div>
+              <div>Profit</div>
+              <div>CVR</div>
+              <div>AOV</div>
+              <div>RPV</div>
+              <div>PPV</div>
+            </div>
+            {breakdown.map(({ v, t, isControl }, i) => {
+              const profitTotal = (t.profitPerOrderCents ?? 0) * (t.orders ?? 0);
+              return (
+                <div
+                  key={v.key}
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1.6fr repeat(8, 1fr)",
+                    padding: "12px 14px",
+                    borderTop: "1px solid var(--p-color-border-tertiary)",
+                    fontSize: 13,
+                    alignItems: "center",
+                    minWidth: 760,
+                  }}
+                >
+                  <InlineStack gap="150" blockAlign="center">
+                    <span style={{ width: 8, height: 8, borderRadius: 2, background: isControl ? "#6b7280" : "#10b981" }} />
+                    <Text as="span" fontWeight="semibold">
+                      {v.name}
+                    </Text>
+                  </InlineStack>
+                  <div>{(t.visitors ?? 0).toLocaleString()}</div>
+                  <div>{(t.orders ?? 0).toLocaleString()}</div>
+                  <div>{money(t.revenueCents ?? 0, currency)}</div>
+                  <div>{hasOrders && profitTotal !== 0 ? money(profitTotal, currency) : "—"}</div>
+                  <InlineStack gap="100" blockAlign="center">
+                    <span>{(rate(v.key, t) * 100).toFixed(2)}%</span>
+                    {!isControl ? <LiftBadge value={cvrLift} /> : null}
+                  </InlineStack>
+                  <div>{money(t.aovCents ?? 0, currency)}</div>
+                  <InlineStack gap="100" blockAlign="center">
+                    <span>{money(t.rpvCents ?? 0, currency, 2)}</span>
+                    {!isControl ? <LiftBadge value={rpvLift} /> : null}
+                  </InlineStack>
+                  <InlineStack gap="100" blockAlign="center">
+                    <span>{ppv(t) > 0 ? money(ppv(t), currency, 2) : "—"}</span>
+                    {!isControl ? <LiftBadge value={ppvLift} /> : null}
+                  </InlineStack>
+                </div>
+              );
+            })}
+          </div>
+        </BlockStack>
+      </Card>
+
+      <PerformanceOverTime
+        timeseries={timeseries}
+        controlKey={control.key}
+        challengerKey={challenger.key}
+        controlName={control.name}
+        challengerName={challenger.name}
+        currency={currency}
+      />
+    </BlockStack>
+  );
+}
+
 function duration(startedAt: Date | string | null | undefined) {
   if (!startedAt) return "—";
   const ms = Date.now() - new Date(startedAt).getTime();
@@ -540,7 +1103,7 @@ function audienceLabel(arr: string[] | undefined, allLabel: string) {
 }
 
 export default function ExperimentDetail() {
-  const { experiment, results, currency, shopDomain, themes } =
+  const { experiment, results, timeseries, currency, shopDomain, themes } =
     useLoaderData<typeof loader>();
   const submit = useSubmit();
 
@@ -672,6 +1235,15 @@ export default function ExperimentDetail() {
       ]}
     >
       <BlockStack gap="400">
+        <PdpSummaryDashboard
+          experiment={experiment}
+          results={results}
+          timeseries={timeseries}
+          currency={currency}
+          audience={audience}
+          rulesTested={stackedCards.length || 1}
+        />
+
         <ExperimentDashboard
           status={status}
           subtitle={dashSubtitle}

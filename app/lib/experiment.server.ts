@@ -163,6 +163,80 @@ export async function computeExperimentResults(
   };
 }
 
+export interface DailyTimeseriesPayload {
+  /** ISO YYYY-MM-DD days present in the data, ascending. */
+  days: string[];
+  /** Per-variant-key rows aligned 1:1 with `days` (gaps filled with zeros). */
+  byVariant: Record<
+    string,
+    Array<{ day: string; visitors: number; conversions: number; revenueCents: number }>
+  >;
+}
+
+/**
+ * Per-day visitors, converting visitors and net revenue for each variant, used
+ * by the "Performance Over Time" chart. Visitors come from Assignment rows
+ * (firstSeenAt), conversions + revenue from OrderAttribution (occurredAt).
+ * The caller turns these into daily or cumulative series client-side.
+ */
+export async function computeDailyTimeseries(
+  experimentId: string,
+): Promise<DailyTimeseriesPayload> {
+  const experiment = await prisma.experiment.findUnique({
+    where: { id: experimentId },
+    include: { variants: true },
+  });
+  if (!experiment) return { days: [], byVariant: {} };
+  const idToKey = new Map(experiment.variants.map((v) => [v.id, v.key]));
+
+  const [visitorRows, convRows] = await Promise.all([
+    prisma.$queryRawUnsafe<{ variantId: string; day: string; n: number }[]>(
+      `SELECT "variantId",
+              to_char(date_trunc('day', "firstSeenAt"), 'YYYY-MM-DD') as day,
+              COUNT(*)::int as n
+         FROM "Assignment"
+        WHERE "experimentId" = $1
+        GROUP BY "variantId", day`,
+      experimentId,
+    ),
+    prisma.$queryRawUnsafe<{ variantId: string; day: string; conv: number; rev: number }[]>(
+      `SELECT "variantId",
+              to_char(date_trunc('day', "occurredAt"), 'YYYY-MM-DD') as day,
+              COUNT(DISTINCT "visitorId")::int as conv,
+              COALESCE(SUM("grossRevenueCents" - "refundsCents"), 0)::float as rev
+         FROM "OrderAttribution"
+        WHERE "experimentId" = $1
+        GROUP BY "variantId", day`,
+      experimentId,
+    ),
+  ]);
+
+  const daySet = new Set<string>();
+  visitorRows.forEach((r) => daySet.add(r.day));
+  convRows.forEach((r) => daySet.add(r.day));
+  const days = Array.from(daySet).sort();
+  const dayIndex = new Map(days.map((d, i) => [d, i]));
+
+  const byVariant: DailyTimeseriesPayload["byVariant"] = {};
+  for (const v of experiment.variants) {
+    byVariant[v.key] = days.map((day) => ({ day, visitors: 0, conversions: 0, revenueCents: 0 }));
+  }
+  for (const r of visitorRows) {
+    const key = idToKey.get(r.variantId);
+    const i = dayIndex.get(r.day);
+    if (key && byVariant[key] && i != null) byVariant[key][i].visitors = r.n;
+  }
+  for (const r of convRows) {
+    const key = idToKey.get(r.variantId);
+    const i = dayIndex.get(r.day);
+    if (key && byVariant[key] && i != null) {
+      byVariant[key][i].conversions = r.conv;
+      byVariant[key][i].revenueCents = Math.round(r.rev);
+    }
+  }
+  return { days, byVariant };
+}
+
 /** Compare a metric between current and previous period. */
 export function computeDelta(current: number, previous: number) {
   if (previous === 0 && current === 0) return { direction: "flat" as const, pct: 0 };
