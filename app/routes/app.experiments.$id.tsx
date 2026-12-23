@@ -1139,6 +1139,36 @@ function PreviewCard({
   }
 
   /**
+   * Normalize whatever the merchant typed into the storefront-path field into a
+   * clean "/segment/…" path. Tolerates a missing leading slash, surrounding
+   * whitespace, a pasted full URL, or a bare "shop.myshopify.com/products/x"
+   * host prefix — so template matching and URL building never break on format.
+   */
+  function normalizePath(p: string) {
+    let s = (p || "").trim();
+    if (!s) return "/";
+    if (/^https?:\/\//i.test(s)) {
+      try {
+        const u = new URL(s);
+        return (u.pathname + u.search) || "/";
+      } catch {
+        /* fall through */
+      }
+    }
+    if (!s.startsWith("/")) {
+      const firstSeg = s.split("/")[0];
+      // "shop.myshopify.com/products/x" → drop the host part.
+      if (firstSeg.includes(".")) {
+        const idx = s.indexOf("/");
+        s = idx >= 0 ? s.slice(idx) : "/";
+      } else {
+        s = "/" + s;
+      }
+    }
+    return s || "/";
+  }
+
+  /**
    * For a Template Test, returns the template this variant should render on the
    * storefront — e.g. "product.ab-testing" has suffix "ab-testing" (served via
    * ?view=ab-testing) and category "Products". The base template ("product",
@@ -1191,7 +1221,8 @@ function PreviewCard({
   }
 
   function buildUrl(v: { key: string; isControl: boolean; payload: any }) {
-    const u = new URL(`https://${shopDomain}${path || "/"}`);
+    const cleanPath = normalizePath(path);
+    const u = new URL(`https://${shopDomain}${cleanPath}`);
     const numeric = themeNumericId(variantThemeId(v));
     if (numeric) u.searchParams.set("preview_theme_id", numeric);
     // Template Test: force the variant's alternate template via ?view=<suffix>,
@@ -1200,7 +1231,7 @@ function PreviewCard({
     // templates/<resource>.<suffix>.json whether or not the template is
     // assigned to the specific product.
     const tpl = variantTemplate(v);
-    if (tpl && tpl.suffix && pathMatchesCategory(path, tpl.category)) {
+    if (tpl && tpl.suffix && pathMatchesCategory(cleanPath, tpl.category)) {
       u.searchParams.set("view", tpl.suffix);
     }
     u.searchParams.set("cvt_preview_exp", experimentId);
@@ -1343,7 +1374,7 @@ function PreviewCard({
                           const tpl = variantTemplate(v);
                           if (!tpl) return null;
                           const label = tpl.suffix ? `?view=${tpl.suffix}` : "default";
-                          const applies = pathMatchesCategory(path, tpl.category);
+                          const applies = pathMatchesCategory(normalizePath(path), tpl.category);
                           return (
                             <>
                               <div
