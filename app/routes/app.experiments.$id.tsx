@@ -1138,10 +1138,39 @@ function PreviewCard({
     return themeId;
   }
 
+  /**
+   * For a Template Test, returns the template suffix this variant should render
+   * on the storefront — e.g. the template "product.ab-testing" has suffix
+   * "ab-testing", which Shopify serves via ?view=ab-testing. The base template
+   * ("product", "page", …) has no suffix, so the default template is shown.
+   *
+   * Non-control variants store the chosen templates sliced as an array of
+   * slots; the control variant stores the full { byGroup } map.
+   */
+  function variantTemplateSuffix(v: { key: string; isControl: boolean; payload: any }) {
+    const tc = v.payload?.testTypes?.template_changes;
+    if (!tc) return "";
+    const slots: any[] = Array.isArray(tc) ? tc : tc.byGroup?.[v.key];
+    if (!Array.isArray(slots)) return "";
+    for (const slot of slots) {
+      // A picked template is { name: "product.ab-testing", filename, category }.
+      const name: string | undefined = slot?.name;
+      if (!name) continue;
+      const dot = name.indexOf(".");
+      if (dot >= 0) return name.slice(dot + 1);
+    }
+    return "";
+  }
+
   function buildUrl(v: { key: string; isControl: boolean; payload: any }) {
     const u = new URL(`https://${shopDomain}${path || "/"}`);
     const numeric = themeNumericId(variantThemeId(v));
     if (numeric) u.searchParams.set("preview_theme_id", numeric);
+    // Template Test: force the variant's alternate template via ?view=<suffix>.
+    // This renders templates/<resource>.<suffix>.json for any matching page,
+    // whether or not the template is assigned to the specific product.
+    const suffix = variantTemplateSuffix(v);
+    if (suffix) u.searchParams.set("view", suffix);
     u.searchParams.set("cvt_preview_exp", experimentId);
     u.searchParams.set("cvt_preview_var", v.key);
     return u.toString();
@@ -1277,6 +1306,22 @@ function PreviewCard({
                         </div>
                       );
                     })()}
+                    {v.payload?.testTypes?.template_changes
+                      ? (() => {
+                          const suffix = variantTemplateSuffix(v);
+                          return (
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: "var(--p-color-text-subdued)",
+                                marginTop: 2,
+                              }}
+                            >
+                              Template: {suffix ? `?view=${suffix}` : "default"}
+                            </div>
+                          );
+                        })()
+                      : null}
                   </div>
                 </InlineStack>
                 <Text as="span" variant="bodySm" tone="subdued" truncate>
