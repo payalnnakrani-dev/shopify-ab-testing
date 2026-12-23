@@ -271,7 +271,12 @@
       } catch (_e) {}
     }
   }
-  function applyTemplate(_cfg) { /* server-side only — Shopify renders the chosen product template on request */ }
+  function applyTemplate(_cfg) {
+    /* Handled in the <head> bootstrap (convertlab.liquid): it redirects the
+       assigned variant to ?view=<suffix> before first paint so the alternate
+       template renders without a flash. Nothing to do from the deferred
+       script — in Preview/QA mode the app already builds the ?view URL. */
+  }
   function hideShopifyPreviewBar() {
     // Shopify injects a bottom "Preview mode / Password protected / Hide bar"
     // bar whenever the URL carries ?preview_theme_id=. It's visible to staff

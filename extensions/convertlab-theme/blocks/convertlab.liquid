@@ -88,43 +88,200 @@
         if (!cfgEl) return;
         var cfg = JSON.parse(cfgEl.textContent || "{}");
         if (!cfg || !cfg.shop || !cfg.endpoint) return;
+        if (/REPLACE_WITH_APP_URL/.test(String(cfg.endpoint))) return;
+        var isNew = false;
         var vid = (document.cookie.match(/(?:^|; )_cl_v=([^;]+)/) || [])[1];
+        if (vid) { try { vid = decodeURIComponent(vid); } catch (_e) {} }
         if (!vid) {
           // Mint visitorId NOW so the fetch has it. Uses the same cookie name
           // (_cl_v) as convertlab.js so both agree.
+          isNew = true;
           vid = ((crypto && crypto.randomUUID) ? crypto.randomUUID() : (Date.now() + "-" + Math.random().toString(36).slice(2)));
           try {
-            document.cookie = "_cl_v=" + vid + "; Path=/; Max-Age=31536000; SameSite=Lax";
+            document.cookie = "_cl_v=" + encodeURIComponent(vid) + "; Path=/; Max-Age=31536000; SameSite=Lax";
           } catch (_e) {}
         }
-        var u = cfg.endpoint.replace(/\/+$/, "") + "/api/assign" +
+        window.__clVisitorId = vid;
+        // Send device + utm so the FIRST assign call (the one that PERSISTS the
+        // bucket) respects targeting identically to convertlab.js's later call.
+        // Otherwise a device-targeted experiment would be decided differently by
+        // the two requests and the theme redirect could flip-flop.
+        var ua = navigator.userAgent || "";
+        var device = /iPad|Tablet/i.test(ua) ? "tablet" : (/Mobi|Android|iPhone/i.test(ua) ? "mobile" : "desktop");
+        var utm = new URLSearchParams(location.search).get("utm_source") || "";
+        var u = String(cfg.endpoint).replace(/\/+$/, "") + "/api/assign" +
           "?shop=" + encodeURIComponent(cfg.shop) +
           "&v=" + encodeURIComponent(vid) +
-          "&url=" + encodeURIComponent(location.href);
+          "&device=" + encodeURIComponent(device) +
+          "&utm_source=" + encodeURIComponent(utm) +
+          "&url=" + encodeURIComponent(location.href) +
+          (isNew ? "&new=1" : "");
         var headers = { "ngrok-skip-browser-warning": "1" };
-        window.__clVisitorId = vid;
         window.__clAssignPromise = fetch(u, { credentials: "omit", headers: headers })
           .then(function (r) { return r.ok ? r.json() : { assignments: [] }; })
           .catch(function () { return { assignments: [] }; });
       } catch (_e) {}
     })();
     (function () {
+      function release() {
+        try { document.documentElement.classList.remove("cl-hold"); } catch (_e) {}
+      }
+      var decided = false;
+      function finish() { decided = true; release(); }
       try {
-        var urlHasPreview = /[?&]preview_theme_id=/.test(location.search);
         // If we ALREADY landed on a preview URL, the right theme is being
         // served — release the hold immediately.
-        if (urlHasPreview) {
-          try { document.documentElement.classList.remove("cl-hold"); } catch (_e) {}
+        if (/[?&]preview_theme_id=/.test(location.search)) { finish(); return; }
+
+        // Preview/QA mode (merchant forcing a variant from the app) is driven
+        // entirely by convertlab.js, which applies the forced variant and
+        // releases the hold itself. Don't second-guess it from here.
+        var previewActive = new URLSearchParams(location.search).has("cvt_preview_exp");
+        try { if (!previewActive && sessionStorage.getItem("_cl_preview")) previewActive = true; } catch (_e) {}
+
+        if (!previewActive) {
+          // Decide the theme redirect AS SOON AS the assignment resolves —
+          // right here in <head>, NOT in the deferred convertlab.js (which only
+          // runs after the whole document has parsed). Resolving here keeps the
+          // hold window to a single network round-trip, so the control/live
+          // theme never paints before the redirect to the test theme fires.
+          // Map a template's category to the storefront page it applies to, so
+          // a product template only ever overrides /products/…, a collection
+          // template only /collections/…, etc. Mirrors pathMatchesCategory in
+          // app/routes/app.experiments.$id.tsx (the preview builder).
+          var clPathMatchesCategory = function (p, category) {
+            var clean = String(p || "/").split(/[?#]/)[0];
+            switch (category) {
+              case "Homepage": return clean === "/" || clean === "";
+              case "Pages": return /^\/pages\//.test(clean);
+              case "Products": return /^\/products\//.test(clean);
+              case "Collections": return /^\/collections\//.test(clean);
+              case "Blogs":
+              case "Blogposts": return /^\/blogs\//.test(clean);
+              default: return false;
+            }
+          };
+          // For a Template Test, the ?view=<suffix> this visitor's assignment
+          // should render on the CURRENT page, or "" if none applies here.
+          // e.g. a visitor bucketed into the "product.ab-testing" variant gets
+          // "ab-testing" on a /products/… page, and "" everywhere else.
+          var clTemplateView = function (list) {
+            var path = location.pathname || "/";
+            for (var j = 0; j < list.length; j++) {
+              var a = list[j];
+              // Control renders the default template — never override it.
+              if (!a || a.variantKey === "control") continue;
+              var tt = a.payload && a.payload.testTypes;
+              var tc = tt && tt.template_changes;
+              if (!tc) continue;
+              // Non-control variants store a sliced array of slots; control the
+              // full { byGroup } map (skipped above).
+              var slots = (Object.prototype.toString.call(tc) === "[object Array]")
+                ? tc
+                : (tc.byGroup && tc.byGroup[a.variantKey]);
+              if (!slots || !slots.length) continue;
+              for (var k = 0; k < slots.length; k++) {
+                var slot = slots[k];
+                var name = slot && slot.name;
+                if (!name) continue;
+                var dot = String(name).indexOf(".");
+                var suffix = dot >= 0 ? String(name).slice(dot + 1) : "";
+                if (!suffix) continue; // base template ("product") = default
+                if (!clPathMatchesCategory(path, slot.category)) continue;
+                return suffix;
+              }
+            }
+            return "";
+          };
+          var decide = function (data) {
+            if (decided) return;
+            try {
+              var list = (data && data.assignments) || [];
+              // ── Theme Test: redirect to the variant's theme (staff only) ──
+              var numeric = null;
+              for (var i = 0; i < list.length; i++) {
+                var a = list[i];
+                // The control group IS the live theme — never redirect it.
+                if (!a || a.variantKey === "control") continue;
+                var tt = a.payload && a.payload.testTypes;
+                var tc = tt && tt.theme_change;
+                if (!tc) continue;
+                var tid = tc.themeId;
+                if (!tid && tc.byGroup && tc.byGroup[a.variantKey]) tid = tc.byGroup[a.variantKey].themeId;
+                if (!tid) continue;
+                var mm = String(tid).match(/(\d+)$/);
+                if (mm) { numeric = mm[1]; break; }
+              }
+              if (numeric) {
+                var cur = new URLSearchParams(location.search).get("preview_theme_id");
+                if (cur !== numeric) {
+                  // Shopify strips ?preview_theme_id= for non-staff visitors. If
+                  // a prior attempt this session came back without it, give up
+                  // on the theme (show live) but still let a template test apply.
+                  var stripped = false;
+                  try { stripped = sessionStorage.getItem("_cl_strip_detected") === "1"; } catch (_e) {}
+                  if (!stripped) {
+                    var guard = null;
+                    try { guard = sessionStorage.getItem("_cl_bootstrapped"); } catch (_e) {}
+                    if (guard === numeric) {
+                      try { sessionStorage.setItem("_cl_strip_detected", "1"); } catch (_e) {}
+                      try { document.cookie = "_cl_theme=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax"; } catch (_e) {}
+                      // Fall through to the template check below.
+                    } else {
+                      try { sessionStorage.setItem("_cl_bootstrapped", numeric); } catch (_e) {}
+                      // Cache the decision so repeat visits redirect synchronously
+                      // (via the cookie block below) with no network wait at all.
+                      try { document.cookie = "_cl_theme=" + encodeURIComponent(numeric) + "; Path=/; Max-Age=86400; SameSite=Lax"; } catch (_e) {}
+                      decided = true;
+                      window.__clThemeRedirecting = true;
+                      var nu = new URL(location.href);
+                      nu.searchParams.set("preview_theme_id", numeric);
+                      // Preserve a template view if one also applies to this page,
+                      // so a stacked theme+template test doesn't lose it.
+                      var tSuffix = clTemplateView(list);
+                      if (tSuffix) nu.searchParams.set("view", tSuffix);
+                      // Keep the hold ON: this navigation replaces the current
+                      // (hidden) page, so the live theme is never revealed.
+                      location.replace(nu.toString());
+                      return;
+                    }
+                  }
+                }
+              }
+              // ── Template Test: render the variant's alternate template via
+              // ?view=<suffix> on the matching page. Works for ALL visitors
+              // (unlike preview_theme_id), so no strip detection is needed; the
+              // param sticks once set, so there is no redirect loop. The
+              // assignment is persisted server-side, so the same visitor keeps
+              // the same template throughout the experiment.
+              var viewSuffix = clTemplateView(list);
+              if (viewSuffix) {
+                var curView = new URLSearchParams(location.search).get("view");
+                if (curView !== viewSuffix) {
+                  decided = true;
+                  var vu = new URL(location.href);
+                  vu.searchParams.set("view", viewSuffix);
+                  // Hold stays ON across the replace → no flash of the default
+                  // template before the alternate renders.
+                  location.replace(vu.toString());
+                  return;
+                }
+              }
+              // Nothing to apply for this visitor on this page → reveal it.
+              finish();
+            } catch (_e) { finish(); }
+          };
+          if (window.__clAssignPromise && window.__clAssignPromise.then) {
+            window.__clAssignPromise.then(decide, finish);
+          }
         }
-        // Safety: reveal the page after 2 seconds if convertlab.js hasn't
-        // decided yet. Long enough to cover a typical slow API response so
-        // test-variant visitors don't see a flash, short enough that control
-        // visitors don't feel stuck. Second visit onwards: zero flash via
-        // the synchronous redirect script below (for test variants).
-        setTimeout(function () {
-          try { document.documentElement.classList.remove("cl-hold"); } catch (_e) {}
-        }, 2000);
-      } catch (_e) {}
+
+        // Dead-man's switch ONLY: if the assignment never resolves (API down or
+        // unreachable), reveal the page so the visitor is never stuck on the
+        // loader. The normal path releases on resolution above, not on this
+        // timer, so a slow-but-working API no longer flashes the live theme.
+        setTimeout(function () { if (!decided) finish(); }, 4000);
+      } catch (_e) { finish(); }
     })();
     (function () {
       try {
