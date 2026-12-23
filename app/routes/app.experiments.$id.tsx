@@ -1146,7 +1146,7 @@ function PreviewCard({
   // automatically instead of landing on the homepage where it has no effect.
   // A "Products" template needs a real product handle; the others have a
   // reliable default landing page.
-  const defaultPath = useMemo(() => {
+  const { defaultPath, templateCategory } = useMemo(() => {
     for (const v of variants) {
       const tc = v.payload?.testTypes?.template_changes;
       if (!tc) continue;
@@ -1155,16 +1155,19 @@ function PreviewCard({
       if (!category) continue;
       switch (category) {
         case "Products":
-          return sampleProductHandle ? `/products/${sampleProductHandle}` : "/";
+          return {
+            defaultPath: sampleProductHandle ? `/products/${sampleProductHandle}` : "/",
+            templateCategory: category,
+          };
         case "Collections":
-          return "/collections/all";
+          return { defaultPath: "/collections/all", templateCategory: category };
         case "Homepage":
-          return "/";
+          return { defaultPath: "/", templateCategory: category };
         default:
-          return "/";
+          return { defaultPath: "/", templateCategory: category };
       }
     }
-    return "/";
+    return { defaultPath: "/", templateCategory: "" };
   }, [variants, sampleProductHandle]);
   const [path, setPath] = useState<string>(defaultPath);
   const [copied, setCopied] = useState<string | null>(null);
@@ -1366,7 +1369,11 @@ function PreviewCard({
             onChange={setPath}
             placeholder="/products/your-handle"
             autoComplete="off"
-            helpText="Starts with /. Use the specific page you want to preview."
+            helpText={
+              templateCategory === "Products"
+                ? "This template applies to all products — we filled in one as an example. Change the handle to preview any other product."
+                : "Starts with /. Use the specific page you want to preview."
+            }
           />
         </div>
 
