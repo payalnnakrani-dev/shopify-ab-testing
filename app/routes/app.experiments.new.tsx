@@ -4293,6 +4293,39 @@ function ThemeChooserModal({
   );
 }
 
+// Suffix of an alternate template, e.g. "product.ab-testing" → "ab-testing".
+// The base template ("product") has no suffix and renders the default page.
+function templateSuffix(name: string | undefined) {
+  if (!name) return "";
+  const dot = name.indexOf(".");
+  return dot >= 0 ? name.slice(dot + 1) : "";
+}
+
+// Guess the storefront resource path a template category previews against, using
+// the first available product/collection/page handle so the thumbnail renders a
+// real page. Falls back to the site root.
+function sampleResourcePath(
+  category: string,
+  products: PricingProduct[],
+  paths: Array<{ path: string; label: string; group: string }>,
+) {
+  const firstOf = (prefix: string) => paths.find((p) => p.path.startsWith(prefix))?.path;
+  switch (category) {
+    case "Products":
+      return products[0]?.handle ? `/products/${products[0].handle}` : firstOf("/products/") ?? "/";
+    case "Collections":
+      return firstOf("/collections/") ?? "/collections/all";
+    case "Pages":
+      return firstOf("/pages/") ?? "/";
+    case "Blogs":
+    case "Blogposts":
+      return firstOf("/blogs/") ?? "/";
+    case "Homepage":
+    default:
+      return "/";
+  }
+}
+
 function TemplateTestBody({
   groups,
   config,
@@ -4304,6 +4337,13 @@ function TemplateTestBody({
   setConfigForGroup: (groupKey: string, value: any) => void;
   themeTemplates: Array<{ name: string; filename: string; createdAt: string; category: string }>;
 }) {
+  const { previewSig, shopDomain, storefrontUrl, themes, pricingProducts, storefrontPaths } =
+    useLoaderData<typeof loader>();
+  const shopHost = storefrontUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const storeHandle = shopDomain.replace(/\.myshopify\.com$/, "");
+  const mainTheme = themes.find((t) => t.role === "MAIN") ?? themes[0];
+  const themeNumeric = (mainTheme?.id.match(/(\d+)$/) || [])[1] ?? "";
+
   // Each group's config is an array — one entry per "template change" slot.
   // slotCount is derived from the longest group array (minimum 1).
   const slotCount = Math.max(
@@ -4346,6 +4386,26 @@ function TemplateTestBody({
     }
   }
 
+  // Build the storefront/preview/admin URLs for a picked template.
+  function urlsFor(tpl: any) {
+    const suffix = templateSuffix(tpl?.name);
+    const resource = sampleResourcePath(
+      tpl?.category ?? "Products",
+      pricingProducts,
+      storefrontPaths,
+    );
+    const withView = suffix ? `${resource}?view=${suffix}` : resource;
+    const thumb =
+      `/preview-proxy?shop=${encodeURIComponent(shopHost)}&sig=${encodeURIComponent(previewSig)}` +
+      (themeNumeric ? `&theme=${themeNumeric}` : "") +
+      `&path=${encodeURIComponent(withView)}`;
+    const view = `https://${shopHost}${withView}`;
+    const edit = themeNumeric
+      ? `https://admin.shopify.com/store/${storeHandle}/themes/${themeNumeric}/editor?previewPath=${encodeURIComponent(withView)}`
+      : view;
+    return { thumb, view, edit };
+  }
+
   return (
     <BlockStack gap="300">
       <InlineStack gap="150" blockAlign="start">
@@ -4376,82 +4436,29 @@ function TemplateTestBody({
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))",
+                gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))",
                 gap: 12,
                 marginTop: slotCount > 1 ? 8 : 0,
               }}
             >
-              {groups.map((g, i) => {
+              {groups.map((g) => {
                 const picked = readSlot(g.key, slotIdx);
                 const locked = !g.isControl && !controlPicked;
                 return (
-                  <div
+                  <TemplateGroupCard
                     key={g.key}
-                    style={{
-                      border: "1px solid var(--p-color-border)",
-                      borderRadius: 10,
-                      padding: 14,
-                      background: "var(--p-color-bg-surface)",
-                    }}
-                  >
-                    <InlineStack gap="150" blockAlign="center">
-                      <div
-                        style={{
-                          width: 10,
-                          height: 10,
-                          borderRadius: 2,
-                          background: GROUP_COLORS[i % GROUP_COLORS.length],
-                        }}
-                      />
-                      <Text as="p" fontWeight="semibold">
-                        {g.name}
-                      </Text>
-                    </InlineStack>
-                    <div
-                      style={{
-                        marginTop: 10,
-                        background: "var(--p-color-bg-fill-tertiary)",
-                        borderRadius: 8,
-                        height: 180,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        opacity: locked ? 0.55 : 1,
-                      }}
-                    >
-                      {picked ? (
-                        <BlockStack gap="150" inlineAlign="center">
-                          <Text as="span" fontWeight="semibold">
-                            {picked.name}
-                          </Text>
-                          <Text as="p" variant="bodySm" tone="subdued">
-                            {picked.category}
-                          </Text>
-                          <Button
-                            onClick={() => setModalFor({ slot: slotIdx, groupKey: g.key })}
-                            disabled={locked}
-                          >
-                            Change template
-                          </Button>
-                        </BlockStack>
-                      ) : (
-                        <Button
-                          onClick={() => setModalFor({ slot: slotIdx, groupKey: g.key })}
-                          disabled={locked}
-                          icon={PlusIcon}
-                        >
-                          Select a Template
-                        </Button>
-                      )}
-                    </div>
-                    {locked ? (
-                      <div style={{ marginTop: 6 }}>
-                        <Text as="p" variant="bodySm" tone="subdued">
-                          Pick a template for Control Group first.
-                        </Text>
-                      </div>
-                    ) : null}
-                  </div>
+                    group={g}
+                    picked={picked}
+                    locked={locked}
+                    urls={picked ? urlsFor(picked) : null}
+                    onSelect={() => setModalFor({ slot: slotIdx, groupKey: g.key })}
+                    onRemove={() => writeSlot(g.key, slotIdx, null)}
+                    onDuplicateControl={
+                      !g.isControl && controlPicked
+                        ? () => writeSlot(g.key, slotIdx, controlPicked)
+                        : undefined
+                    }
+                  />
                 );
               })}
             </div>
@@ -4483,6 +4490,210 @@ function TemplateTestBody({
       ) : null}
     </BlockStack>
   );
+}
+
+function TemplateGroupCard({
+  group,
+  picked,
+  locked,
+  urls,
+  onSelect,
+  onRemove,
+  onDuplicateControl,
+}: {
+  group: Group;
+  picked: any;
+  locked: boolean;
+  urls: { thumb: string; view: string; edit: string } | null;
+  onSelect: () => void;
+  onRemove: () => void;
+  onDuplicateControl?: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuActions = [
+    {
+      content: "View in browser",
+      icon: ExternalIcon,
+      onAction: () => {
+        setMenuOpen(false);
+        if (urls) window.open(urls.view, "_blank", "noopener");
+      },
+    },
+    {
+      content: "Edit in Shopify",
+      icon: EditIcon,
+      onAction: () => {
+        setMenuOpen(false);
+        if (urls) window.open(urls.edit, "_blank", "noopener");
+      },
+    },
+    // Only the test group can remove its template; Control is the baseline.
+    ...(!group.isControl
+      ? [
+          {
+            content: "Remove template",
+            icon: DeleteIcon,
+            destructive: true,
+            onAction: () => {
+              setMenuOpen(false);
+              onRemove();
+            },
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div
+      style={{
+        border: "1px solid var(--p-color-border)",
+        borderRadius: 12,
+        background: "var(--p-color-bg-surface)",
+        overflow: "hidden",
+        opacity: locked ? 0.6 : 1,
+      }}
+    >
+      {/* Header: group name + actions */}
+      <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--p-color-border-tertiary)" }}>
+        <InlineStack align="space-between" blockAlign="center">
+          <Text as="p" fontWeight="semibold">
+            {group.name}
+          </Text>
+          {picked ? (
+            <InlineStack gap="150" blockAlign="center">
+              <Button size="slim" icon={RefreshIcon} onClick={onSelect} disabled={locked}>
+                Change Template
+              </Button>
+              <Button
+                size="slim"
+                icon={EditIcon}
+                onClick={() => urls && window.open(urls.edit, "_blank", "noopener")}
+                disabled={locked || !urls}
+              >
+                Edit in Shopify
+              </Button>
+              <Popover
+                active={menuOpen}
+                onClose={() => setMenuOpen(false)}
+                activator={
+                  <Button
+                    size="slim"
+                    icon={MenuHorizontalIcon}
+                    onClick={() => setMenuOpen((o) => !o)}
+                    accessibilityLabel="More actions"
+                  />
+                }
+              >
+                <ActionList actionRole="menuitem" items={menuActions} />
+              </Popover>
+            </InlineStack>
+          ) : null}
+        </InlineStack>
+      </div>
+
+      {/* Preview area */}
+      <div
+        style={{
+          height: 230,
+          background: "var(--p-color-bg-fill-tertiary)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          position: "relative",
+          overflow: "hidden",
+        }}
+      >
+        {picked && urls ? (
+          <>
+            <iframe
+              title={`${group.name} preview`}
+              src={urls.thumb}
+              loading="lazy"
+              scrolling="no"
+              style={{
+                width: 1200,
+                height: 1500,
+                border: 0,
+                transform: "scale(0.33)",
+                transformOrigin: "top left",
+                pointerEvents: "none",
+              }}
+            />
+            {/* click-catcher opens the full preview */}
+            <button
+              onClick={() => window.open(urls.view, "_blank", "noopener")}
+              title="Open full preview"
+              style={{
+                position: "absolute",
+                inset: 0,
+                background: "transparent",
+                border: "none",
+                cursor: "pointer",
+              }}
+            />
+          </>
+        ) : (
+          <InlineStack gap="200" blockAlign="center">
+            <Button onClick={onSelect} disabled={locked} icon={PlusIcon}>
+              Select a Template
+            </Button>
+            {onDuplicateControl ? (
+              <Button variant="tertiary" onClick={onDuplicateControl} disabled={locked}>
+                Duplicate Control
+              </Button>
+            ) : null}
+          </InlineStack>
+        )}
+      </div>
+
+      {/* Footer: template name + created date + swap */}
+      {picked ? (
+        <div style={{ padding: "10px 14px" }}>
+          <InlineStack align="space-between" blockAlign="center">
+            <BlockStack gap="050">
+              <InlineStack gap="100" blockAlign="center">
+                <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden>
+                  <path
+                    d="M3 3h6l8 8-6 6-8-8V3z"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="6.5" cy="6.5" r="1" fill="currentColor" />
+                </svg>
+                <Text as="span" fontWeight="semibold">
+                  {picked.name}
+                </Text>
+              </InlineStack>
+              <Text as="span" variant="bodySm" tone="subdued">
+                Created: {fmtTemplateDate(picked.createdAt)}
+              </Text>
+            </BlockStack>
+            <Button
+              variant="tertiary"
+              icon={RefreshIcon}
+              onClick={onSelect}
+              disabled={locked}
+              accessibilityLabel="Change template"
+            />
+          </InlineStack>
+        </div>
+      ) : locked ? (
+        <div style={{ padding: "10px 14px" }}>
+          <Text as="p" variant="bodySm" tone="subdued">
+            Pick a template for Control Group first.
+          </Text>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function fmtTemplateDate(d: string | undefined) {
+  if (!d) return "—";
+  const dt = new Date(d);
+  if (Number.isNaN(dt.getTime())) return String(d);
+  return dt.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
 }
 
 const TEMPLATE_TABS = [
