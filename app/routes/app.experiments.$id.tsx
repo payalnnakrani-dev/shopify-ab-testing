@@ -1139,38 +1139,70 @@ function PreviewCard({
   }
 
   /**
-   * For a Template Test, returns the template suffix this variant should render
-   * on the storefront — e.g. the template "product.ab-testing" has suffix
-   * "ab-testing", which Shopify serves via ?view=ab-testing. The base template
-   * ("product", "page", …) has no suffix, so the default template is shown.
+   * For a Template Test, returns the template this variant should render on the
+   * storefront — e.g. "product.ab-testing" has suffix "ab-testing" (served via
+   * ?view=ab-testing) and category "Products". The base template ("product",
+   * "page", …) has no suffix, so the default template is shown.
    *
    * Non-control variants store the chosen templates sliced as an array of
    * slots; the control variant stores the full { byGroup } map.
    */
-  function variantTemplateSuffix(v: { key: string; isControl: boolean; payload: any }) {
+  function variantTemplate(
+    v: { key: string; isControl: boolean; payload: any },
+  ): { suffix: string; category: string } | null {
     const tc = v.payload?.testTypes?.template_changes;
-    if (!tc) return "";
+    if (!tc) return null;
     const slots: any[] = Array.isArray(tc) ? tc : tc.byGroup?.[v.key];
-    if (!Array.isArray(slots)) return "";
+    if (!Array.isArray(slots)) return null;
     for (const slot of slots) {
       // A picked template is { name: "product.ab-testing", filename, category }.
       const name: string | undefined = slot?.name;
       if (!name) continue;
       const dot = name.indexOf(".");
-      if (dot >= 0) return name.slice(dot + 1);
+      return { suffix: dot >= 0 ? name.slice(dot + 1) : "", category: slot.category ?? "" };
     }
-    return "";
+    return null;
+  }
+
+  /**
+   * A ?view=<suffix> template override only takes effect on the storefront page
+   * that matches the template's resource — a product template renders only on
+   * /products/…, a collection template only on /collections/…, etc. So we add
+   * the param only when the preview path matches, never on an unrelated page
+   * like the homepage.
+   */
+  function pathMatchesCategory(p: string, category: string) {
+    const clean = (p || "/").split(/[?#]/)[0];
+    switch (category) {
+      case "Homepage":
+        return clean === "/" || clean === "";
+      case "Pages":
+        return /^\/pages\//.test(clean);
+      case "Products":
+        return /^\/products\//.test(clean);
+      case "Collections":
+        return /^\/collections\//.test(clean);
+      case "Blogs":
+      case "Blogposts":
+        return /^\/blogs\//.test(clean);
+      default:
+        return false;
+    }
   }
 
   function buildUrl(v: { key: string; isControl: boolean; payload: any }) {
     const u = new URL(`https://${shopDomain}${path || "/"}`);
     const numeric = themeNumericId(variantThemeId(v));
     if (numeric) u.searchParams.set("preview_theme_id", numeric);
-    // Template Test: force the variant's alternate template via ?view=<suffix>.
-    // This renders templates/<resource>.<suffix>.json for any matching page,
-    // whether or not the template is assigned to the specific product.
-    const suffix = variantTemplateSuffix(v);
-    if (suffix) u.searchParams.set("view", suffix);
+    // Template Test: force the variant's alternate template via ?view=<suffix>,
+    // but only on a page that matches the template's resource (a product
+    // template applies to /products/…, not the homepage). This renders
+    // templates/<resource>.<suffix>.json whether or not the template is
+    // assigned to the specific product.
+    const tpl = variantTemplate(v);
+    if (tpl && tpl.suffix && pathMatchesCategory(path, tpl.category)) {
+      u.searchParams.set("view", tpl.suffix);
+    }
     u.searchParams.set("cvt_preview_exp", experimentId);
     u.searchParams.set("cvt_preview_var", v.key);
     return u.toString();
@@ -1308,17 +1340,34 @@ function PreviewCard({
                     })()}
                     {v.payload?.testTypes?.template_changes
                       ? (() => {
-                          const suffix = variantTemplateSuffix(v);
+                          const tpl = variantTemplate(v);
+                          if (!tpl) return null;
+                          const label = tpl.suffix ? `?view=${tpl.suffix}` : "default";
+                          const applies = pathMatchesCategory(path, tpl.category);
                           return (
-                            <div
-                              style={{
-                                fontSize: 11,
-                                color: "var(--p-color-text-subdued)",
-                                marginTop: 2,
-                              }}
-                            >
-                              Template: {suffix ? `?view=${suffix}` : "default"}
-                            </div>
+                            <>
+                              <div
+                                style={{
+                                  fontSize: 11,
+                                  color: "var(--p-color-text-subdued)",
+                                  marginTop: 2,
+                                }}
+                              >
+                                Template: {label}
+                                {tpl.category ? ` · ${tpl.category}` : ""}
+                              </div>
+                              {tpl.suffix && !applies ? (
+                                <div
+                                  style={{
+                                    fontSize: 11,
+                                    color: "#b45309",
+                                    marginTop: 2,
+                                  }}
+                                >
+                                  Enter a {tpl.category.toLowerCase()} path to see this template.
+                                </div>
+                              ) : null}
+                            </>
                           );
                         })()
                       : null}
